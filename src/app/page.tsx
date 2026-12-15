@@ -57,8 +57,9 @@ type TraceEvent = {
   round?: number;
 };
 type ResultEvent = { type: "result"; data: QuestionData | ReportData };
+type EvaluationEvent = { type: "evaluation"; evaluation: Evaluation }; // 评分官完成时单独推送，先显示评分卡
 type StreamErrorEvent = { type: "error"; message: string };
-type StreamEvent = TraceEvent | ResultEvent | StreamErrorEvent;
+type StreamEvent = TraceEvent | EvaluationEvent | ResultEvent | StreamErrorEvent;
 
 // 轨迹面板里一条记录
 type TraceItem = { id: number; node: string; label: string; detail?: string; score?: number };
@@ -69,7 +70,7 @@ const PASS_SCORE = 7; // 过关分数线（只用于显示"过关/未过关"标�
 // 服务端按 SSE 格式一段段写回来（"data: {...}\n\n"），这里用 reader 一点点读，攒够一整段就解析一条事件
 async function streamInterview(
   body: Record<string, unknown>,
-  onTrace: (event: TraceEvent) => void
+  onEvent: (event: TraceEvent | EvaluationEvent) => void
 ): Promise<QuestionData | ReportData> {
   const res = await fetch("/api/interview", {
     method: "POST",
@@ -113,7 +114,7 @@ async function streamInterview(
       if (event.type === "result") {
         final = event.data;
       } else {
-        onTrace(event); // 轨迹事件：交给界面实时显示
+        onEvent(event); // 轨迹 / 评分事件：交给界面实时显示
       }
     }
   }
@@ -258,7 +259,9 @@ export default function InterviewPage() {
     try {
       const data = await streamInterview(
         { action: "start", level, jd: jd.trim() || undefined },
-        handleTrace
+        (event) => {
+          if (event.type === "trace") handleTrace(event);
+        }
       );
       if (data.status !== "question") {
         setError("开始面试失败，请稍后重试");
@@ -287,13 +290,33 @@ export default function InterviewPage() {
 
     setError("");
     setBusy(true);
-    try {
-      const data = await streamInterview({ action: "answer", threadId, answer: text }, handleTrace);
+    // 评分官打完分就会先推 evaluation 事件：此时立即显示"我的回答 + 评分卡"，不让用户干等下一题
+    let evaluationShown = false;
+    const onEvent = (event: TraceEvent | EvaluationEvent) => {
+      if (event.type === "trace") {
+        handleTrace(event);
+        return;
+      }
+      evaluationShown = true;
+      setMessages((prev) => [
+        ...prev,
+        { id: idRef.current++, kind: "candidate", text },
+        { id: idRef.current++, kind: "evaluation", evaluation: event.evaluation },
+      ]);
+    };
 
-      // 先把这次请求要新增的消息算好，再一次性放进 messages
-      const newItems: ChatMessage[] = [{ id: idRef.current++, kind: "candidate", text }];
-      if (data.status === "question" && data.evaluation) {
-        newItems.push({ id: idRef.current++, kind: "evaluation", evaluation: data.evaluation });
+    try {
+      const data = await streamInterview({ action: "answer", threadId, answer: text }, onEvent);
+
+      // 如果评分卡已经提前显示过，这里只补"下一题"气泡；否则（没收到 evaluation 事件）按原逻辑补齐
+      const newItems: ChatMessage[] = [];
+      if (!evaluationShown) {
+        newItems.push({ id: idRef.current++, kind: "candidate", text });
+        if (data.evaluation) {
+          newItems.push({ id: idRef.current++, kind: "evaluation", evaluation: data.evaluation });
+        }
+      }
+      if (data.status === "question") {
         newItems.push({
           id: idRef.current++,
           kind: "interviewer",
@@ -301,11 +324,7 @@ export default function InterviewPage() {
           refs: data.bankRefs,
         });
       }
-      // 如果是 report，最后一轮的评分卡也要显示出来
-      if (data.status === "report" && data.evaluation) {
-        newItems.push({ id: idRef.current++, kind: "evaluation", evaluation: data.evaluation });
-      }
-      setMessages((prev) => [...prev, ...newItems]);
+      if (newItems.length > 0) setMessages((prev) => [...prev, ...newItems]);
       setAnswer("");
 
       if (data.status === "question") {
@@ -594,7 +613,13 @@ export default function InterviewPage() {
                 return <EvaluationCard key={m.id} evaluation={m.evaluation} />;
               })}
 
-              {busy && <div className="thinking">评分官正在评分，面试官正在准备下一题……</div>}
+              {busy && (
+                <div className="thinking">
+                  {trace.length > 0 && trace[trace.length - 1].node === "scoreAnswer"
+                    ? "评分卡已生成，面试官正在准备下一题……"
+                    : "评分官正在评分，面试官正在准备下一题……"}
+                </div>
+              )}
               <div ref={bottomRef} />
             </div>
 

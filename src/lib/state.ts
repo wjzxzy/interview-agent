@@ -22,6 +22,16 @@ export interface BankRef {
   question: string;
 }
 
+// 岗位分析的结构化输出：一次模型调用同时产出"考察方向"和"检索关键词"，
+// 这样 retrieveBank 节点不需要再单独调一次模型做查询改写（省一次完整 LLM 往返）
+export const JdAnalysisSchema = z.object({
+  focus: z.string().describe("3 个最核心的考察方向，用顿号分隔"),
+  searchKeywords: z
+    .array(z.string())
+    .describe("用于检索题库的 6-10 个关键词，包含同义说法和英文术语"),
+});
+export type JdAnalysis = z.infer<typeof JdAnalysisSchema>;
+
 // 单轮问答记录（结构化保存，用于复盘页展示和历史报告持久化）
 export interface RoundRecord {
   round: number;
@@ -52,6 +62,8 @@ export const InterviewState = Annotation.Root({
   userId: Annotation<string>(),
   // 每一轮的结构化问答与评分（随报告一起持久化，供"我的面试记录"详情页展示）
   rounds: Annotation<RoundRecord[]>(),
+  // 岗位分析顺带产出的检索关键词（供题库检索使用）
+  searchKeywords: Annotation<string[]>(),
 });
 
 export type InterviewStateType = typeof InterviewState.State;
@@ -73,4 +85,5 @@ export const initialInterviewState: InterviewStateType = {
   weaknesses: [],
   userId: "local",
   rounds: [],
+  searchKeywords: [],
 };

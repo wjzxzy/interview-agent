@@ -2,12 +2,15 @@
 
 import { interrupt } from "@langchain/langgraph";
 import { model, scoringModel, buildScorePrompt, MAX_ROUNDS, PASS_SCORE } from "./model.ts";
-import { ScoreSchema, type BankRef, type InterviewStateType } from "./state.ts";
+import { JdAnalysisSchema, ScoreSchema, type BankRef, type InterviewStateType } from "./state.ts";
 import { retrieveQuestions } from "./rag.ts";
 import { appendSession, readSessions, recentWeaknesses } from "./memory.ts";
 
 // 把评分专用模型（temperature 0，口径稳定）包装成"按 ScoreSchema 输出"的评分函数
 const scorer = scoringModel.withStructuredOutput(ScoreSchema, { name: "score_answer" });
+
+// 岗位分析：一次结构化调用同时拿到考察方向和检索关键词
+const analyzer = model.withStructuredOutput(JdAnalysisSchema, { name: "analyze_jd" });
 
 // S7.2：读取历史面试记忆，取出最近几场暴露的薄弱点，供出题节点重点复测
 export async function loadMemory(state: InterviewStateType) {
@@ -17,33 +20,24 @@ export async function loadMemory(state: InterviewStateType) {
   return { pastWeaknesses };
 }
 
-// 岗位分析：提炼考察方向
+// 岗位分析：提炼考察方向，并顺带产出检索题库用的关键词（省掉单独一次查询改写调用，降低首题等待时间）
 export async function analyzeJd(state: InterviewStateType) {
-  const reply = await model.invoke(
-    `你是资深面试官。请从下面的岗位描述中提炼 3 个最核心的考察方向，用顿号分隔，只输出关键词，不要解释。
+  const result = await analyzer.invoke(
+    `你是资深面试官。请从下面的岗位描述中提炼 3 个最核心的考察方向（用顿号分隔），并给出 6-10 个用于检索面试题库的关键词（包含同义说法和英文术语）。
 岗位描述：${state.jd}`
   );
-  return { focus: String(reply.content) };
+  return { focus: result.focus, searchKeywords: result.searchKeywords };
 }
 
 // S7.1：题库检索（RAG 的检索环节）。用"考察方向 + 历史薄弱点"去题库里挑最相关的 3 道题
 export async function retrieveBank(state: InterviewStateType) {
-  const baseQuery = [state.focus, ...state.pastWeaknesses.slice(0, 2)].join(" ");
-
-  // 查询改写：让模型把考察方向扩写成同义/相关检索词，弥补关键词匹配对"换种说法"不敏感的短板
-  // 改写失败（网络/模型异常）就退回原查询，不影响主流程
-  let expansion = "";
-  try {
-    const reply = await model.invoke(
-      `你是检索助手。请把下面的面试考察方向改写成 6-10 个用于检索题库的关键词，包含同义说法和英文术语，用顿号分隔，只输出关键词，不要解释。
-考察方向：${state.focus}`
-    );
-    expansion = String(reply.content).replace(/\s+/g, " ").trim();
-  } catch (err) {
-    console.error("[retrieveBank] 查询改写失败，改用原始查询:", err);
-  }
-
-  const hits = retrieveQuestions([baseQuery, expansion].join(" "), 3);
+  // 查询改写关键词已由 analyzeJd 一次性产出（searchKeywords），这里直接做本地检索，不再调模型
+  const query = [
+    state.focus,
+    ...state.searchKeywords,
+    ...state.pastWeaknesses.slice(0, 2),
+  ].join(" ");
+  const hits = retrieveQuestions(query, 3);
   const bankRefs: BankRef[] = hits.map(({ id, topic, question }) => ({ id, topic, question }));
   return { bankRefs };
 }

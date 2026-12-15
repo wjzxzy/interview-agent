@@ -106,6 +106,7 @@ npm run build && npm run start
 │     └─ runtime.ts           DEFAULT_JD、getInterviewGraph 异步单例、getInterruptPayload
 ├─ tests/                     Vitest 单测（rag / auth / cleanup / scoring）
 ├─ .github/workflows/ci.yml   GitHub Actions：tsc + 单测 + build
+├─ vercel.json                部署配置（函数区域 sin1，与 Neon 新加坡对齐）
 ├─ vitest.config.ts / next.config.ts / tsconfig.json / package.json
 └─ .env / .env.example
 ```
@@ -195,6 +196,15 @@ npm run build && npm run start
 
 > 本地不配 `DATABASE_URL` 时不需要登录（单用户 `local`），行为与之前一致。
 
+## 性能优化（响应速度）
+
+- **函数区域对齐数据库**：Neon 在新加坡（`ap-southeast-1`），Vercel 函数默认在美东 `iad1`，每次 checkpoint 读写都跨太平洋往返。`vercel.json` 设置 `"regions": ["sin1"]` 把函数放到新加坡，数据库往返从几百毫秒降到毫秒级——这是此前"响应慢"的主因。
+- **少一次模型调用**：岗位分析改为结构化输出，一次调用同时产出考察方向 + 检索关键词，`retrieveBank` 直接用关键词在本地检索，不再单独调模型改写查询。
+- **评分卡提前显示**：`scoreAnswer` 完成即推一条 `evaluation` 事件，前端马上渲染"我的回答 + 评分卡"，不用等下一题生成完；思考提示同步变成"评分卡已生成，面试官正在准备下一题……"。
+- **SSE 流式 + 超时保护**：每个节点进度实时推送；`maxDuration = 60` 防止"评分 + 出下一题"两次模型调用的慢请求被平台提前断开。
+
+> 首次打开或长时间无请求后的第一题可能慢 1–3 秒：Neon 免费实例休眠唤醒 + Vercel 冷启动所致，属正常现象。
+
 ## 已知限制与后续改进
 
 - **认证是最小实现**：没有邮箱验证、找回密码、第三方登录与接口限流；公开链接下任何人都能注册，注册用户的调用会消耗你的 DeepSeek 额度（可加邀请码、关闭注册或限流）。
@@ -230,3 +240,4 @@ npm run build && npm run start
 - [x] **S11** 检索升级（模型查询改写 + 同义词扩展 + TF-IDF 加权）
 - [x] **S12** checkpoint 过期清理（`interview_threads` 登记 + 自动/手动清理）
 - [x] **S13** 报告与逐轮问答持久化 + 「我的面试记录」列表/详情页 + Vitest 单测（28 例）+ GitHub Actions CI
+- [x] **S14** 延迟优化：Vercel 函数区域对齐 Neon（`sin1`）、岗位分析合并查询关键词（少一次 LLM 调用）、评分卡 `evaluation` 事件提前推送

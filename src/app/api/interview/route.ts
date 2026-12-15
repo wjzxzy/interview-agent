@@ -22,8 +22,10 @@ import { hasDatabase } from "@/lib/db";
 import { LOCAL_USER_ID, getRequestUser } from "@/lib/auth";
 import { registerInterviewThread, touchInterviewThread } from "@/lib/cleanup";
 
-// 用 Node.js 运行时（不是 Edge）：需要 MemorySaver 在进程内存里存档
+// 用 Node.js 运行时（不是 Edge）：需要 MemorySaver / pg / PostgresSaver
 export const runtime = "nodejs";
+// 一场面试的一轮可能包含"评分 + 生成下一题/报告"两次模型调用，给足超时上限（秒）
+export const maxDuration = 60;
 
 type StartBody = { action: "start"; level?: string; jd?: string };
 type AnswerBody = { action: "answer"; threadId: string; answer: string };
@@ -133,6 +135,11 @@ async function runGraphStream(
     }
     for (const [node, update] of Object.entries(rec)) {
       send(traceEvent(node, update));
+      // 评分官一打完分就立刻把评分卡推给前端，不等下一题生成完（明显降低感知等待时间）
+      if (node === "scoreAnswer") {
+        const ev = (update as { evaluation?: unknown } | undefined)?.evaluation;
+        if (ev) send({ type: "evaluation", evaluation: ev });
+      }
     }
   }
   return interruptPayload;
