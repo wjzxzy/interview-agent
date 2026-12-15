@@ -10,6 +10,7 @@ import { MemorySaver } from "@langchain/langgraph";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { buildInterviewGraph, type InterviewGraph } from "./graph.ts";
 import { getPool, hasDatabase } from "./db.ts";
+import { maybeAutoCleanup } from "./cleanup.ts";
 
 // 默认岗位描述：网页版里如果用户没填 JD 就用它
 export const DEFAULT_JD = `岗位职责：1. 参与基于大语言模型的 AI 应用开发；2. 负责 Agent 工作流的设计与实现。
@@ -28,6 +29,15 @@ async function createGraph(): Promise<InterviewGraph> {
     if (!pool) throw new Error("DATABASE_URL 已配置但连接池创建失败");
     const checkpointer = new PostgresSaver(pool);
     await checkpointer.setup(); // 首次运行自动建表（幂等，已存在则跳过）
+
+    // 顺带清理过期 checkpoint（24 小时内最多真正执行一次；清理失败不影响正常使用）
+    try {
+      const { threads } = await maybeAutoCleanup(pool);
+      if (threads > 0) console.log(`[cleanup] 已清理 ${threads} 个过期会话存档`);
+    } catch (err) {
+      console.error("[cleanup] 自动清理失败（忽略）:", err);
+    }
+
     return buildInterviewGraph(checkpointer);
   }
   return buildInterviewGraph(new MemorySaver());

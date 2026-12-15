@@ -44,6 +44,67 @@ textarea {
   line-height: 1.6;
 }
 
+.hero-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.user-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.user-name {
+  font-size: 13px;
+  color: #344054;
+  font-weight: 500;
+}
+
+.loading-text {
+  font-size: 13px;
+  color: #667085;
+}
+
+.auth-tip {
+  margin: -12px 0 18px;
+  font-size: 12px;
+  color: #667085;
+  line-height: 1.6;
+}
+
+.auth-seg {
+  margin-bottom: 18px;
+}
+
+.text-input {
+  width: 100%;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+  outline: none;
+}
+
+.text-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.auth-error {
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid #f5c2c0;
+  background: #fef2f2;
+  color: #b42318;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
 .card {
   background: #fff;
   border: 1px solid #e3e6ea;

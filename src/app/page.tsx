@@ -228,6 +228,17 @@ export default function InterviewPage() {
   const [history, setHistory] = useState("");
   // S7.2：历史面试记忆小结（开场表单显示）
   const [memory, setMemory] = useState<{ sessionCount: number; weaknesses: string[] } | null>(null);
+  // S9：登录态。authEnabled=false 表示本地模式（没有数据库），不需要登录
+  const [auth, setAuth] = useState<{
+    authEnabled: boolean;
+    user: { id: number; username: string } | null;
+  } | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
 
   const idRef = useRef(1); // 给每条消息/轨迹生成唯一 key 的自增编号
   const bottomRef = useRef<HTMLDivElement | null>(null); // 聊天区底部占位，用来自动滚动
@@ -237,9 +248,21 @@ export default function InterviewPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, busy]);
 
-  // 回到开场表单时拉一次历史记忆小结（GET /api/interview）
+  // 挂载时查一次登录态（GET /api/auth/me）
   useEffect(() => {
-    if (phase !== "setup") return;
+    fetch("/api/auth/me")
+      .then((r) => r.json())
+      .then((data: { authEnabled: boolean; user: { id: number; username: string } | null }) => {
+        setAuth(data);
+      })
+      .catch(() => setAuth({ authEnabled: false, user: null }))
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  // 回到开场表单且已登录（或本地模式）时，拉一次历史记忆小结（GET /api/interview）
+  useEffect(() => {
+    if (phase !== "setup" || !auth) return;
+    if (auth.authEnabled && !auth.user) return; // 未登录不拉取记忆
     let cancelled = false;
     fetch("/api/interview")
       .then((r) => r.json())
@@ -252,7 +275,7 @@ export default function InterviewPage() {
     return () => {
       cancelled = true; // 组件切走时丢弃旧请求的结果
     };
-  }, [phase]);
+  }, [phase, auth]);
 
   // 轨迹事件处理：往轨迹列表末尾追加一条
   function handleTrace(event: TraceEvent) {
@@ -341,6 +364,51 @@ export default function InterviewPage() {
     }
   }
 
+  // 登录 / 注册（同一个表单，接口不同）
+  async function handleAuth(e: FormEvent) {
+    e.preventDefault();
+    if (authBusy) return;
+    setAuthError("");
+    setAuthBusy(true);
+    try {
+      const res = await fetch(`/api/auth/${authMode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: authUsername.trim(), password: authPassword }),
+      });
+      const data = (await res.json()) as {
+        status: string;
+        user?: { id: number; username: string };
+        message?: string;
+      };
+      if (!res.ok || data.status !== "ok" || !data.user) {
+        setAuthError(data.message ?? "操作失败，请重试");
+        return;
+      }
+      setAuth({ authEnabled: true, user: data.user });
+      setAuthUsername("");
+      setAuthPassword("");
+    } catch {
+      setAuthError("请求失败，请确认服务是否在运行");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  // 退出登录
+  async function handleLogout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // 网络失败也先清本地状态
+    }
+    setAuth({ authEnabled: true, user: null });
+    setMemory(null);
+    setAuthMode("login");
+    setError("");
+    reset();
+  }
+
   // 重置回开场表单（保留上次选的级别和 JD，方便再来一场）
   function reset() {
     setPhase("setup");
@@ -358,10 +426,22 @@ export default function InterviewPage() {
   return (
     <main className="container">
       <header className="hero">
-        <h1>AI 模拟面试官</h1>
-        <p>
-          题库 RAG 参考出题 · 面试官追问 · 评分官按 rubric 打分 · 跨场次记忆复测薄弱点 · 输出评估报告
-        </p>
+        <div className="hero-row">
+          <div>
+            <h1>AI 模拟面试官</h1>
+            <p>
+              题库 RAG 参考出题 · 面试官追问 · 评分官按 rubric 打分 · 跨场次记忆复测薄弱点 · 输出评估报告
+            </p>
+          </div>
+          {auth?.user && (
+            <div className="user-bar">
+              <span className="user-name">{auth.user.username}</span>
+              <button type="button" className="btn-ghost" onClick={handleLogout}>
+                退出登录
+              </button>
+            </div>
+          )}
+        </div>
       </header>
 
       {/* 有错误就显示在顶部 */}
@@ -371,10 +451,85 @@ export default function InterviewPage() {
         </div>
       )}
 
-      {/* ---------- 阶段 1：开场表单 ---------- */}
-      {phase === "setup" && (
-        <section className="card setup-card">
-          <h2>开始一场模拟面试</h2>
+      {/* ---------- 阶段 1：登录（仅数据库模式）或开场表单 ---------- */}
+      {phase === "setup" &&
+        (!authChecked ? (
+          <p className="loading-text">正在检查登录状态……</p>
+        ) : auth?.authEnabled && !auth.user ? (
+          <section className="card setup-card auth-card">
+            <h2>{authMode === "login" ? "登录" : "注册"}后开始模拟面试</h2>
+            <p className="auth-tip">登录后你的面试记录与薄弱点只属于你自己，其他账号看不到。</p>
+
+            <div className="seg auth-seg">
+              <button
+                type="button"
+                className={authMode === "login" ? "active" : ""}
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError("");
+                }}
+                disabled={authBusy}
+              >
+                登录
+              </button>
+              <button
+                type="button"
+                className={authMode === "register" ? "active" : ""}
+                onClick={() => {
+                  setAuthMode("register");
+                  setAuthError("");
+                }}
+                disabled={authBusy}
+              >
+                注册
+              </button>
+            </div>
+
+            <form onSubmit={handleAuth}>
+              <div className="field">
+                <label htmlFor="auth-username">用户名</label>
+                <input
+                  id="auth-username"
+                  className="text-input"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder="2-20 个字符，字母 / 数字 / 下划线 / 中文"
+                  disabled={authBusy}
+                  autoComplete="username"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="auth-password">密码</label>
+                <input
+                  id="auth-password"
+                  className="text-input"
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="至少 6 位"
+                  disabled={authBusy}
+                  autoComplete={authMode === "login" ? "current-password" : "new-password"}
+                />
+              </div>
+
+              {authError && (
+                <div className="auth-error" role="alert">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                className="btn"
+                type="submit"
+                disabled={authBusy || !authUsername.trim() || !authPassword}
+              >
+                {authBusy ? "请稍候……" : authMode === "login" ? "登录" : "注册并登录"}
+              </button>
+            </form>
+          </section>
+        ) : (
+          <section className="card setup-card">
+            <h2>开始一场模拟面试</h2>
 
           {/* S7.2：有历史记忆就显示，并列出本场要重点复测的薄弱点 */}
           {memory && memory.sessionCount > 0 && (
@@ -425,8 +580,8 @@ export default function InterviewPage() {
           <button className="btn" type="button" onClick={handleStart} disabled={busy}>
             {busy ? "正在分析岗位、准备第一题……" : "开始面试"}
           </button>
-        </section>
-      )}
+          </section>
+        ))}
 
       {/* ---------- 阶段 2：面试中（左聊天 + 右轨迹） ---------- */}
       {phase === "interview" && (

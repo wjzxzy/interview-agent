@@ -1,17 +1,18 @@
 // 所有节点函数 + 条件边判断函数。图的结构在 graph.ts 里组装。
 
 import { interrupt } from "@langchain/langgraph";
-import { model, MAX_ROUNDS, PASS_SCORE } from "./model.ts";
+import { model, scoringModel, buildScorePrompt, MAX_ROUNDS, PASS_SCORE } from "./model.ts";
 import { ScoreSchema, type BankRef, type InterviewStateType } from "./state.ts";
 import { retrieveQuestions } from "./rag.ts";
 import { appendSession, readSessions, recentWeaknesses } from "./memory.ts";
 
-// 把模型包装成"按 ScoreSchema 输出"的评分函数
-const scorer = model.withStructuredOutput(ScoreSchema, { name: "score_answer" });
+// 把评分专用模型（temperature 0，口径稳定）包装成"按 ScoreSchema 输出"的评分函数
+const scorer = scoringModel.withStructuredOutput(ScoreSchema, { name: "score_answer" });
 
 // S7.2：读取历史面试记忆，取出最近几场暴露的薄弱点，供出题节点重点复测
-export async function loadMemory(_state: InterviewStateType) {
-  const sessions = await readSessions();
+export async function loadMemory(state: InterviewStateType) {
+  // 只读当前用户自己的历史记录（本地模式 userId 固定为 "local"）
+  const sessions = await readSessions(state.userId);
   const pastWeaknesses = recentWeaknesses(sessions);
   return { pastWeaknesses };
 }
@@ -27,8 +28,22 @@ export async function analyzeJd(state: InterviewStateType) {
 
 // S7.1：题库检索（RAG 的检索环节）。用"考察方向 + 历史薄弱点"去题库里挑最相关的 3 道题
 export async function retrieveBank(state: InterviewStateType) {
-  const query = [state.focus, ...state.pastWeaknesses.slice(0, 2)].join(" ");
-  const hits = retrieveQuestions(query, 3);
+  const baseQuery = [state.focus, ...state.pastWeaknesses.slice(0, 2)].join(" ");
+
+  // 查询改写：让模型把考察方向扩写成同义/相关检索词，弥补关键词匹配对"换种说法"不敏感的短板
+  // 改写失败（网络/模型异常）就退回原查询，不影响主流程
+  let expansion = "";
+  try {
+    const reply = await model.invoke(
+      `你是检索助手。请把下面的面试考察方向改写成 6-10 个用于检索题库的关键词，包含同义说法和英文术语，用顿号分隔，只输出关键词，不要解释。
+考察方向：${state.focus}`
+    );
+    expansion = String(reply.content).replace(/\s+/g, " ").trim();
+  } catch (err) {
+    console.error("[retrieveBank] 查询改写失败，改用原始查询:", err);
+  }
+
+  const hits = retrieveQuestions([baseQuery, expansion].join(" "), 3);
   const bankRefs: BankRef[] = hits.map(({ id, topic, question }) => ({ id, topic, question }));
   return { bankRefs };
 }
@@ -86,13 +101,7 @@ export async function humanAnswer(state: InterviewStateType) {
 
 // 评分官：结构化输出，直接拿对象；同时把分数和薄弱点累计进 state，供最后写记忆用
 export async function scoreAnswer(state: InterviewStateType) {
-  const evaluation = await scorer.invoke(
-    `你是严格的技术面试官，给候选人的回答打分（0-10 的整数，7 分及格）。
-问题：${state.question}
-候选人回答：${state.answer}
-
-请给出分数、回答亮点、薄弱点，以及下一轮建议追问的方向。`
-  );
+  const evaluation = await scorer.invoke(buildScorePrompt(state.question, state.answer));
 
   const history =
     `${state.history}\n第 ${state.round} 轮\nQ: ${state.question}\nA: ${state.answer}\n得分: ${evaluation.score} | 亮点: ${evaluation.strengths.join("；")} | 薄弱点: ${evaluation.weaknesses.join("；")} | 追问建议: ${evaluation.followUpHint}`.trim();
@@ -118,7 +127,7 @@ ${state.history}`
 
   // S7.2：写记忆。每条薄弱点截断到 120 字，避免记忆越来越大
   try {
-    await appendSession({
+    await appendSession(state.userId, {
       date: new Date().toISOString(),
       level: state.level,
       focus: state.focus,

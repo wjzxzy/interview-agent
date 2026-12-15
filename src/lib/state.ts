@@ -40,6 +40,8 @@ export const InterviewState = Annotation.Root({
   // S7.2：本场每一轮的得分和薄弱点累计，面试结束时写回记忆文件
   scores: Annotation<number[]>(),
   weaknesses: Annotation<string[]>(),
+  // 多用户隔离：当前面试归属的用户（数据库模式下是 users.id 的字符串，本地模式固定 "local"）
+  userId: Annotation<string>(),
 });
 
 export type InterviewStateType = typeof InterviewState.State;
@@ -59,4 +61,5 @@ export const initialInterviewState: InterviewStateType = {
   pastWeaknesses: [],
   scores: [],
   weaknesses: [],
+  userId: "local",
 };

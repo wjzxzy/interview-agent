@@ -1,0 +1,18 @@
+[
+  ["rag", "检索增强", "检索增强生成", "retrieval augmented generation", "知识库检索"],
+  ["工具调用", "tool calling", "function calling", "函数调用", "工具"],
+  ["工作流", "编排", "流程", "有向图", "状态图", "stategraph", "state graph", "workflow"],
+  ["检查点", "存档", "断点", "断点续传", "checkpointer", "checkpoint", "记忆存储"],
+  ["中断", "暂停", "挂起", "interrupt"],
+  ["提示词", "prompt", "指令", "提示模板", "prompt template"],
+  ["大模型", "llm", "语言模型", "大语言模型", "模型调用"],
+  ["评测", "评估", "测试集", "打分", "评分", "rubric", "一致性"],
+  ["向量", "嵌入", "embedding", "语义检索", "相似度"],
+  ["流式", "sse", "server-sent events", "逐段输出", "流式推送"],
+  ["部署", "上线", "serverless", "vercel", "云服务"],
+  ["并发", "并行", "异步", "async", "promise"],
+  ["类型", "类型系统", "type", "interface", "typescript", "ts"],
+  ["记忆", "跨会话", "长期记忆", "历史记录", "多轮"],
+  ["超时", "重试", "退避", "限流", "容错", "幂等"],
+  ["权限", "鉴权", "认证", "登录", "注入", "越权"]
+]

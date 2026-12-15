@@ -1,0 +1,62 @@
+{
+  "scoring": [
+    {
+      "id": "s01-strong-chain-agent",
+      "question": "LangChain 中 Chain 和 Agent 的核心区别是什么？各自适合什么场景？",
+      "answer": "Chain 是开发者预先定义好的确定性调用流程，比如先检索再总结，步骤和顺序写死，输入输出可预测、成本低、好调试，适合流程固定的场景，例如文档摘要流水线。Agent 则是让大模型在循环中根据目标动态决定下一步调用哪个工具、观察结果后再决策，控制流由模型驱动，适合步骤不确定、需要多轮工具调用的任务，比如查数据库、调 API 后再回答。如果流程固定我会选 Chain 或 LangGraph 的固定工作流，需要动态选工具就用 Agent，同时要设置最大步数和终止条件防止死循环。",
+      "min": 7,
+      "max": 10,
+      "weaknessKeywords": []
+    },
+    {
+      "id": "s02-strong-any-unknown",
+      "question": "any、unknown 和 never 有什么区别？什么场景下应该用 unknown 而不是 any？",
+      "answer": "any 会关闭 TypeScript 的类型检查，任何操作都放行，等于放弃类型安全。unknown 是类型安全的顶层类型，它可以接受任意值，但使用前必须先做类型收窄（比如 typeof、instanceof、in 或类型守卫），否则不能直接访问属性或调用方法。never 表示永远不会发生的值，比如总是抛异常的函数返回值，常用于穷尽检查。第三方库返回值、JSON.parse、catch 到的错误都应该用 unknown，因为它强制我们先用类型守卫确认类型再使用，比 any 安全得多。",
+      "min": 7,
+      "max": 10,
+      "weaknessKeywords": []
+    },
+    {
+      "id": "s03-weak-rag-vague",
+      "question": "什么是 RAG？它的完整流程有哪些步骤？",
+      "answer": "RAG 就是让模型回答得更准一点，好像是先查资料再回答。具体流程我没太了解过。",
+      "min": 0,
+      "max": 4,
+      "weaknessKeywords": ["检索", "流程", "步骤", "切分", "向量"]
+    },
+    {
+      "id": "s04-weak-blank-interrupt",
+      "question": "interrupt 和 checkpointer 分别解决什么问题？图暂停后如何恢复执行？",
+      "answer": "不知道，没学过这个概念。",
+      "min": 0,
+      "max": 3,
+      "weaknessKeywords": ["interrupt", "恢复", "暂停", "checkpoint", "存档"]
+    },
+    {
+      "id": "s05-mid-sse-websocket",
+      "question": "SSE 和 WebSocket 有什么区别？为什么很多 AI 对话场景用 SSE？",
+      "answer": "SSE 是服务器往浏览器推数据，WebSocket 是双向通信。具体区别记得不太清楚，大概就是 SSE 更简单一点。",
+      "min": 4,
+      "max": 7,
+      "weaknessKeywords": []
+    },
+    {
+      "id": "s06-mid-token-cost",
+      "question": "如何控制大模型的 token 成本？流式输出对首字延迟有什么帮助？",
+      "answer": "可以把提示词写短一点，输出少一点，这样 token 就省了。流式输出好像是一边生成一边显示，应该能让用户不用等太久。",
+      "min": 3,
+      "max": 7,
+      "weaknessKeywords": []
+    }
+  ],
+  "retrieval": [
+    { "query": "检索增强生成是什么", "expectIds": ["rag-01"] },
+    { "query": "函数调用 function calling 怎么工作", "expectIds": ["agent-01"] },
+    { "query": "checkpointer 断点续传和存档", "expectIds": ["lg-03", "lg-04"] },
+    { "query": "提示模板是什么", "expectIds": ["lc-02"] },
+    { "query": "怎么防止 Agent 死循环", "expectIds": ["agent-02"] },
+    { "query": "向量检索 召回率 精确率", "expectIds": ["rag-03"] },
+    { "query": "SSE 流式推送为什么适合对话", "expectIds": ["eng-04"] },
+    { "query": "结构化输出和 JSON schema", "expectIds": ["lc-03"] }
+  ]
+}

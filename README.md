@@ -1,24 +1,29 @@
 # interview-agent · AI 模拟面试官
 
-基于 **TypeScript + LangGraph + DeepSeek** 的多 Agent 模拟面试应用：输入目标岗位 JD，面试官按考察方向从题库选题提问，候选人作答后评分官按 rubric 打分、针对薄弱点自动追问，结束后输出评估报告；每场面试的薄弱点会被记住，下一场重点复测。
+基于 **TypeScript + LangGraph + DeepSeek** 的多角色 Agent 模拟面试应用：登录后选岗位级别、填岗位描述 JD，面试官按考察方向从题库选题提问，候选人作答后评分官按 rubric（评分标准）打分、针对薄弱点自动追问，结束后输出评估报告；每场面试的薄弱点会被记住（按账号隔离），下一场重点复测。
 
 有 **网页版（Next.js）** 和 **命令行版** 两个入口，共用同一套 LangGraph 图。
 
+**线上体验**：https://interview-agent-theta-vert.vercel.app/ ｜ **源码**：https://github.com/wjzxzy/interview-agent
+
 ## 功能特性
 
-- **多 Agent 流程图**：`loadMemory → analyzeJd → retrieveBank → askQuestion → humanAnswer → scoreAnswer → (追问 | 报告)`，用 LangGraph `StateGraph` 编排
-- **真人输入**：`interrupt` 暂停 + `Command({ resume })` 恢复，支持多轮中断续跑
-- **可选 Postgres 持久化**：配置 `DATABASE_URL` 后自动切换为 `PostgresSaver`（存档进库，服务重启/多实例/Serverless 不丢）且记忆改存 `interview_sessions` 表；不配置则回退本地模式（`MemorySaver` + `data/memory.json`），本地开发零依赖
-- **结构化评分官**：Zod 定义 `{ score, strengths, weaknesses, followUpHint }`，`withStructuredOutput` 直接返回对象，追问节点读取 `weaknesses` 和 `followUpHint`
+- **多角色 Agent 流程图**：`loadMemory → analyzeJd → retrieveBank → askQuestion → humanAnswer → scoreAnswer → (追问 | 报告) → writeReport`，用 LangGraph `StateGraph` 编排
+- **真人输入与存档**：`interrupt` 暂停 + `Command({ resume })` 恢复，支持多轮中断续跑
+- **可选 Postgres 持久化**：配置 `DATABASE_URL` 后自动切换为 `PostgresSaver`（存档进库，服务重启/多实例/Serverless 不丢），记忆改存 Postgres；不配置则回退本地模式（`MemorySaver` + `data/memory.json`），本地开发零依赖
+- **结构化评分官**：Zod 定义 `{ score, strengths, weaknesses, followUpHint }`，`withStructuredOutput` 直接返回对象，追问节点读取 `weaknesses` 和 `followUpHint`；评分模型 `temperature: 0` + 统一 rubric 锚点，减少分数漂移
 - **条件边 + 循环**：过关（≥7 分）或满 3 轮结束，否则带着薄弱点回到面试官追问
-- **题库 RAG**：`data/question-bank.json` 20 道 AI 应用开发高频题，按考察方向 + 历史薄弱点检索最相关的 3 道，参考出题并在页面标注引用（`ts-01 · TypeScript`）
-- **跨场次薄弱点记忆**：每场结束把得分与薄弱点写入 `data/memory.json`，下一场开场显示历史记忆，出题节点优先复测
-- **SSE 流式 + 执行轨迹面板**：`graph.stream(streamMode: "updates")` 每跑完一个节点就推送一条轨迹事件，网页右侧实时显示节点、得分、题库命中
-- **完整页面**：开场表单（级别 / JD / 历史记忆）→ 聊天气泡 + 评分卡 → Markdown 评估报告 + 完整问答记录
+- **题库 RAG（同义改写 + TF-IDF）**：`data/question-bank.json` 20 道高频题；检索前先让模型把考察方向**改写为检索关键词**，再结合 `data/synonyms.json` 同义词扩展与 IDF 加权匹配，参考出题并在页面标注引用（`ts-01 · TypeScript`）
+- **跨场次薄弱点记忆（按用户隔离）**：每场结束把得分与薄弱点写入当前账号名下（`interview_sessions.user_id`），下一场开场显示自己的历史记忆，出题节点优先复测
+- **登录与多用户隔离**：`users` + `auth_sessions` 表；密码用 scrypt 加盐哈希，浏览器只持 HttpOnly Cookie；数据库模式下所有面试接口要求登录，会话按 `state.userId` 校验归属，跨用户访问一律 404
+- **SSE 流式 + 执行轨迹面板**：`graph.stream(streamMode: "updates")` 每跑完一个节点推送一条事件，网页右侧实时显示节点、得分、题库命中
+- **自动化评测**：`npm run eval` 跑评分一致性与检索命中率两套评测集，输出明细到 `reports/eval-latest.md`，不通过退出码 1
+- **checkpoint 过期清理**：`interview_threads` 记录归属与最近活动时间；`CHECKPOINT_RETENTION_DAYS`（默认 7 天）未活动的会话自动清理（24 小时内最多一次），也可 `npm run cleanup` 手动清理
+- **完整页面**：登录 / 注册 → 开场表单（级别 / JD / 历史记忆）→ 聊天气泡 + 评分卡 → Markdown 评估报告 + 完整问答记录
 
 ## 技术栈
 
-TypeScript 7 · Next.js 16（App Router）· React 19 · @langchain/langgraph 1.x · @langchain/core · @langchain/deepseek · @langchain/langgraph-checkpoint-postgres + pg（可选持久化）· Zod 4 · react-markdown + remark-gfm · tsx
+TypeScript 7 · Next.js 16（App Router）· React 19 · @langchain/langgraph 1.x · @langchain/core · @langchain/deepseek · @langchain/langgraph-checkpoint-postgres + pg · Zod 4 · react-markdown + remark-gfm · Node crypto（scrypt）· tsx
 
 ## 流程图
 
@@ -26,7 +31,7 @@ TypeScript 7 · Next.js 16（App Router）· React 19 · @langchain/langgraph 1.
 flowchart LR
   START([START]) --> loadMemory[读取历史记忆<br/>loadMemory]
   loadMemory --> analyzeJd[岗位分析<br/>analyzeJd]
-  analyzeJd --> retrieveBank[题库检索 RAG<br/>retrieveBank]
+  analyzeJd --> retrieveBank[查询改写 + 题库检索 RAG<br/>retrieveBank]
   retrieveBank --> askQuestion[面试官出题<br/>askQuestion]
   askQuestion --> humanAnswer[等待回答 interrupt<br/>humanAnswer]
   humanAnswer --> scoreAnswer[评分官打分<br/>scoreAnswer]
@@ -42,18 +47,21 @@ flowchart LR
 ```bash
 npm install
 
-# 配置 key：根目录 .env
+# 配置：根目录 .env
 #   DEEPSEEK_API_KEY=sk-xxxx
-#   DATABASE_URL=postgresql://user:pass@host:5432/db?sslmode=require   # 可选，不填=本地模式
+#   DATABASE_URL=postgresql://user:pass@host:5432/db?sslmode=require   # 可选，不填=本地模式（免登录）
+#   CHECKPOINT_RETENTION_DAYS=7                                        # 可选，checkpoint 保留天数
 
 npm run dev        # 网页版 → http://localhost:3000
 npm run s5         # 命令行版 → 结束后报告存到 reports/
+npm run eval       # 自动化评测：评分一致性 6 例 + 检索命中 8 例
+npm run cleanup    # 手动清理过期 checkpoint（需 DATABASE_URL；可指定天数：npm run cleanup -- 30）
 
 # 生产构建与本地启动
 npm run build && npm run start
 ```
 
-学习阶段的小脚本 `npm run s0` ~ `s4` 保留在 `src/s0-hello.ts` ~ `s4-scorer.ts`，对应从调用模型到结构化评分的逐步演化。
+学习阶段的小脚本 `npm run s0` ~ `s4` 保留在 `src/s0-hello.ts` ~ `s4-scorer.ts`。
 
 ## 目录结构
 
@@ -61,36 +69,53 @@ npm run build && npm run start
 面试模拟/
 ├─ data/
 │  ├─ question-bank.json      题库（20 题，含考点）
-│  └─ memory.json             本地模式下的跨场次记忆（运行时生成，已 gitignore；配了 DATABASE_URL 则不用它）
-├─ reports/                   命令行版生成的评估报告（markdown）
+│  ├─ synonyms.json           同义词表（检索时扩展查询词）
+│  ├─ eval-cases.json         评测集（评分样例 + 期望区间/关键词、检索用例）
+│  └─ memory.json             本地模式下的跨场次记忆（运行时生成，已 gitignore）
+├─ reports/                   评估报告（命令行版生成）与 eval-latest.md（评测生成）
 ├─ src/
 │  ├─ s0-hello.ts ~ s4-scorer.ts   学习过程存档
 │  ├─ s5-cli.ts               命令行入口
+│  ├─ eval-scorer.ts          评测脚本（npm run eval）
+│  ├─ cleanup.ts              清理脚本（npm run cleanup）
 │  ├─ app/
-│  │  ├─ layout.tsx / page.tsx     页面外壳与聊天主界面（"use client"）
-│  │  ├─ globals.css               全站样式
-│  │  ├─ icon.svg                  网站图标
-│  │  └─ api/interview/route.ts    POST SSE 接口 + GET 记忆小结
+│  │  ├─ layout.tsx / page.tsx     页面外壳 + 登录 / 聊天主界面（"use client"）
+│  │  ├─ globals.css / icon.svg    全站样式与图标
+│  │  └─ api/
+│  │     ├─ auth/{me,register,login,logout}/route.ts   登录态、注册、登录、退出
+│  │     └─ interview/route.ts    POST SSE 接口 + GET 记忆小结（均需登录）
 │  └─ lib/
-│     ├─ model.ts             模型实例 + 常量（MAX_ROUNDS=3，PASS_SCORE=7）
-│     ├─ state.ts             ScoreSchema、Evaluation、BankRef、InterviewState、initialInterviewState
-│     ├─ prompts 相关的节点都在 nodes.ts：
+│     ├─ model.ts             模型实例（通用 0.3 / 评分 0）、常量、buildScorePrompt（rubric 锚点）
+│     ├─ state.ts             ScoreSchema、Evaluation、BankRef、InterviewState（含 userId）、initialInterviewState
 │     ├─ nodes.ts             loadMemory / analyzeJd / retrieveBank / askQuestion / humanAnswer /
 │     │                       scoreAnswer / writeReport / routeAfterScore
 │     ├─ graph.ts             buildInterviewGraph(checkpointer)
-│     ├─ rag.ts               题库加载 + 中文二元组/英文词检索
-│     ├─ memory.ts            跨场次记忆（Postgres interview_sessions 表 / data/memory.json 双实现）
-│     ├─ db.ts                pg 连接池（读 DATABASE_URL，懒创建；本地/托管 SSL 自动判断）
-│     └─ runtime.ts           DEFAULT_JD、getInterviewGraph 单例（MemorySaver / PostgresSaver 切换）、getInterruptPayload
+│     ├─ rag.ts               题库加载、同义词扩展、TF-IDF 检索
+│     ├─ memory.ts            跨场次记忆（Postgres 按 user_id 隔离 / data/memory.json 双实现）
+│     ├─ auth.ts              注册登录、scrypt 密码哈希、会话表、Cookie 辅助
+│     ├─ cleanup.ts           interview_threads 登记、过期 checkpoint 清理（自动 + 手动）
+│     ├─ db.ts                pg 连接池（DATABASE_URL，懒创建；本地/托管 SSL 自动判断）
+│     └─ runtime.ts           DEFAULT_JD、getInterviewGraph 异步单例、getInterruptPayload
 ├─ next.config.ts / tsconfig.json / package.json
 └─ .env / .env.example
 ```
 
 ## 接口说明
 
-`POST /api/interview` 返回 **SSE 事件流**（`Content-Type: text/event-stream`）。
+### 认证相关
 
-请求体：
+| 接口 | 说明 |
+|---|---|
+| `GET /api/auth/me` | 返回 `{ authEnabled, user }`；`authEnabled=false` 表示本地模式（免登录） |
+| `POST /api/auth/register` | 请求 `{ username, password }`（用户名 2-20 位，密码 6-72 位），注册并自动登录（下发 HttpOnly Cookie） |
+| `POST /api/auth/login` | 请求 `{ username, password }`，校验密码，成功下发 Cookie，失败 401 |
+| `POST /api/auth/logout` | 撤销服务端会话并清除 Cookie |
+
+数据库模式下，`/api/interview` 的 GET / POST 都需要携带登录 Cookie，未登录返回 `401 { status: "error", message: "请先登录" }`。
+
+### 面试接口
+
+`POST /api/interview` 返回 **SSE 事件流**（`Content-Type: text/event-stream`）。
 
 ```jsonc
 // 开始一场面试
@@ -107,61 +132,69 @@ npm run build && npm run start
 { "type": "trace", "node": "scoreAnswer", "label": "评分官打分", "score": 4, "detail": "已给出亮点、薄弱点与追问建议" }
 
 // 一轮结束推最终结果
-{ "type": "result", "data": {
-  "status": "question",   // 下一题：round、question、evaluation（上一轮评分）、bankRefs
-} }                        // 或
-{ "type": "result", "data": {
-  "status": "report",     // 面试结束：report、history、evaluation
-} }                        // 或
-{ "type": "error", "message": "…" }   // 流内错误
+{ "type": "result", "data": { "status": "question", ... } }  // 下一题：round、question、evaluation（上一轮评分）、bankRefs
+{ "type": "result", "data": { "status": "report", ... } }    // 面试结束：report、history、evaluation
+{ "type": "error", "message": "…" }                           // 流内错误
 ```
 
-参数校验类错误（缺少参数 / 找不到 `threadId` / 已结束）返回普通 JSON + HTTP 400 / 404 / 409。
+参数/权限类错误返回普通 JSON + HTTP 400（缺参数）/ 401（未登录）/ 404（找不到或不属于当前用户的 `threadId`）/ 409（面试已结束）。
 
-`GET /api/interview` 返回历史记忆小结：`{ sessionCount, weaknesses }`。
+`GET /api/interview` 返回当前用户的历史记忆小结：`{ sessionCount, weaknesses }`。
+
+## 数据库表（全部自动建表 / 自动迁移）
+
+| 表 | 用途 |
+|---|---|
+| `checkpoints` / `checkpoint_blobs` / `checkpoint_writes` / `checkpoint_migrations` | LangGraph `PostgresSaver` 官方表：图状态存档（进行中的面试） |
+| `interview_sessions` | 面试记录：`user_id`、级别、考察方向、每轮得分、薄弱点（jsonb）——跨场次记忆 |
+| `interview_threads` | 每场面试的登记：`thread_id`、`user_id`、`created_at`、`updated_at`——归属与清理依据 |
+| `users` / `auth_sessions` | 账号（scrypt 加盐哈希密码）与登录会话（可撤销、30 天过期） |
+| `maintenance_state` | 维护任务节流（记录自动清理上次执行时间） |
 
 ## 关键设计决策（面试可讲）
 
 | 问题 | 选择 | 理由 |
 |---|---|---|
 | 为什么用 LangGraph 而不是一条 if-else 链 | 状态图 + 条件边 + interrupt + checkpointer | 流程可视化、每步状态可检查/可恢复，加节点只改图不改流程控制；网页和 CLI 复用同一张图 |
-| 为什么 wait 真人输入用 interrupt | `interrupt()` + `Command({ resume })` | 不用把对话拆成「调接口一次、前端存历史、下次重新拼」；图自己在 `humanAnswer` 停住，状态天然一致 |
-| 为什么评分官用结构化输出 | Zod schema + `withStructuredOutput` | S3 用正则从"分数：X"抠数字不可靠；现在字段有类型、有校验，追问节点能直接读 `weaknesses` / `followUpHint` |
-| 为什么题库用关键词检索而不是向量库 | 中文二元组 + 英文词匹配（`src/lib/rag.ts`） | 20 条题库关键词足够准、零额外依赖、完全离线且结果可解释；上千条或问法差异大时再换 embedding + 向量库 + rerank——这正是面试官爱问的"什么时候该上向量" |
-| 为什么记忆同时有 JSON 和 Postgres 两套实现 | `src/lib/memory.ts` 按 `DATABASE_URL` 分流，对外都是同一组 async 函数 | 本地零依赖、克隆就能跑；上线时不用改调用方，换一个环境变量就切到数据库 |
-| 为什么用 PostgresSaver | `@langchain/langgraph-checkpoint-postgres` + `pg.Pool`，首次启动 `setup()` 自动建表 | 服务重启/多实例/Serverless 下 `threadId` 依然能恢复（内存存档做不到）；表由官方包维护（`checkpoints` / `checkpoint_blobs` / `checkpoint_writes` / `checkpoint_migrations`） |
+| 为什么真人输入用 interrupt | `interrupt()` + `Command({ resume })` | 不用把对话拆成「调接口一次、前端存历史、下次重新拼」；图自己在 `humanAnswer` 停住，状态天然一致 |
+| 为什么评分官用结构化输出 | Zod schema + `withStructuredOutput` | 早期用正则从"分数：X"抠数字不可靠；现在字段有类型、有校验，追问节点能直接读 `weaknesses` / `followUpHint` |
+| 评分一致性怎么保证 | 评分模型 `temperature: 0` + 统一 rubric 分段锚点 + `npm run eval` 回归评测 | 把"评分标准"写进共用提示词 `buildScorePrompt`，节点和评测脚本用同一份；固定样例断言期望分数区间与薄弱点关键词，改提示词/换模型后跑一遍就知道有没有变差 |
+| 检索同义改写怎么解决 | 模型**查询改写** → 同义词扩展 → TF-IDF 匹配（`rag.ts`） | 纯关键词对"换种说法"不敏感；先让模型把考察方向改写成关键词（如"工具调用/函数调用"），再用同义词表扩展并加权。仍属词法检索：题库上千条或语义跨度大时再上 embedding + pgvector + rerank |
+| 多用户怎么隔离 | 自建 `users`/`auth_sessions` + HttpOnly Cookie；记忆按 `user_id` 查询；会话按 `state.userId` 校验 | 不引入第三方登录依赖；`interrupt` 恢复的 `threadId` 也校验归属，防止猜别人的 `threadId` 偷看 |
+| 密码怎么存 | `crypto.scryptSync` + 每用户随机盐，只存 `salt:hash`；比较用 `timingSafeEqual` | 不存明文、不加额外依赖；scrypt 是刻意慢的哈希，能抵抗离线爆破 |
+| checkpoint 怎么防止无限增长 | `interview_threads` 记录最近活动时间；超 7 天未活动整场删除（事务删 4 张表）；冷启动节流 24h 自动跑 + `npm run cleanup` 手动跑 | checkpointer 官方表没有时间字段，额外建登记表才能按活跃度清理；`DELETE ... WHERE thread_id = ANY(...)` 一次清干净 |
+| 为什么记忆同时有 JSON 和 Postgres 两套实现 | `src/lib/memory.ts` 按 `DATABASE_URL` 分流，对外都是同一组 async 函数 | 本地零依赖、克隆就能跑；上线换环境变量就切到数据库 |
 | 为什么接口用 SSE 而不是一次性 JSON | `graph.stream(streamMode: "updates")` → SSE | 每跑完一个节点就推进度，"执行轨迹"面板能看到图在干嘛；比 WebSocket 简单（单向推送，普通 HTTP） |
 
 ## 在线部署（Vercel + 托管 Postgres）
 
-应用的持久化只依赖两项：环境变量 `DEEPSEEK_API_KEY` 和 `DATABASE_URL`（Postgres 连接串）。仓库里没有数据库、也不依赖本地文件，可直接部署到 Vercel 等 Serverless 平台。
+应用的持久化只依赖环境变量 `DEEPSEEK_API_KEY` 和 `DATABASE_URL`，可直接部署到 Vercel 等 Serverless 平台。
 
-1. **准备托管 Postgres**（免费额度足够）：Neon / Supabase / Vercel Postgres 任选其一，建库后复制连接串（一般形如 `postgresql://user:pass@host/db?sslmode=require`）。
-2. **导入仓库**：Vercel 控制台 → Add New → Project → 选 GitHub 仓库 `wjzxzy/interview-agent`，Framework 自动识别为 Next.js。
-3. **配置环境变量**（Project Settings → Environment Variables）：
-   - `DEEPSEEK_API_KEY` = 你的 DeepSeek key
-   - `DATABASE_URL` = 上一步的连接串
-4. **Deploy**。首次访问接口时 `PostgresSaver.setup()` 与记忆建表 SQL 会自动执行（幂等），无需手动建表。
-5. **验证**：打开线上链接 → 面完一场 → 再面一次能看到历史记忆框；中途刷新/重新部署后，旧的 `threadId` 仍能继续（checkpoint 在 Postgres 里）。
+1. 准备托管 Postgres（Neon / Supabase / Vercel Postgres 免费额度即可），复制连接串（形如 `postgresql://user:pass@host/db?sslmode=require`）。
+2. Vercel 导入 GitHub 仓库 `wjzxzy/interview-agent`，Framework 自动识别 Next.js。
+3. 配置环境变量：`DEEPSEEK_API_KEY`、`DATABASE_URL`（可选 `CHECKPOINT_RETENTION_DAYS`）。
+4. Deploy 后首次访问会自动建表 / 迁移（含新增的 `user_id` 列、`users`、`auth_sessions`、`interview_threads`、`maintenance_state`）。
+5. 线上使用流程：打开链接 → **注册 / 登录** → 开始面试；每个账号只看到自己的历史记忆；所有会话与存档都在 Postgres 里，重启/重新部署不丢。
 
-> 本地不配 `DATABASE_URL` 时行为与之前完全一致（内存存档 + `data/memory.json`），不会影响本地开发。
+> 本地不配 `DATABASE_URL` 时不需要登录（单用户 `local`），行为与之前一致。
 
 ## 已知限制与后续改进
 
-- **默认模式不持久**：不配 `DATABASE_URL` 时 `MemorySaver` 重启即清空、`data/memory.json` 在 Serverless 只读；线上部署必须配置 `DATABASE_URL`。配了之后已实测可跨进程恢复。
-- **检索为关键词匹配**：同义表达召回有限；题库增大后可换 embedding（DeepSeek 暂不提供 embedding 接口，可接其他厂商）+ 向量库（pgvector/Chroma/Milvus）+ rerank。
-- **未做鉴权与多用户**：所有面试记录写在同一份记忆里（线上公开链接下，任何访客都会读写同一份记忆）；正式上线需登录 + 按用户隔离（加 `user_id` 列 / 按 `thread_id` 归属校验）。
-- **checkpoint 表会增长**：每场面试会产生若干 checkpoint 记录，长期运行可定期清理旧数据。
-- **无自动化评测集**：可以用固定的回答样例 + 期望分数区间做回归测试。
+- **认证是最小实现**：没有邮箱验证、找回密码、第三方登录与接口限流；公开链接下任何人都能注册，注册用户的调用会消耗你的 DeepSeek 额度（可加邀请码、关闭注册或限流）。
+- **检索仍是词法检索**：查询改写 + 同义词扩展 + TF-IDF 能缓解换说法问题，但不等同于语义向量检索；题库增大或口语化表达多时，建议升级 embedding + pgvector + rerank。
+- **评测集规模小**：14 条用例用于回归烟雾测试，不能覆盖全部问法；模型评分存在随机性，所以分数断言用区间而非精确值。
+- **记忆与清理策略偏简单**：本地 JSON 模式仍是单用户；`interview_sessions` 长期保留不做清理；过期 checkpoint 按"整场最近活动时间"删除，未完成但超过保留期的面试会被清掉。
+- **checkpoint 清理只覆盖新登记的会话**：接入清理表之前产生的旧 thread 不会被自动列入清理。
 
 ## 2 分钟演示脚本（面试时照着讲）
 
-1. 打开首页 → 切「校招」→（如有历史记忆，指一下"已记住上次薄弱点"）→ 开始面试
-2. 第一题出现后，指右侧轨迹：**读取历史记忆 → 岗位分析 → 题库检索（RAG）命中题目**，气泡下方显示题库引用
-3. 故意答得浅（1–2 句），展示评分卡：分数 1–4、亮点、薄弱点、下一轮追问方向
-4. 观察下一题如何"抓着薄弱点追问"；再答一轮，看轨迹里的循环
-5. 第 3 轮结束进入报告页（Markdown 渲染），展开问答记录
-6. 点「再面一次」→ 开场表单出现历史记忆框 → 再开一场，第一题会优先复测上一场的薄弱点
+1. 打开首页 → 注册 / 登录（讲一句：密码 scrypt 加盐哈希、HttpOnly Cookie、会话按用户隔离）
+2. 切「校招」→（如有历史记忆，指一下"已记住上次薄弱点"）→ 开始面试
+3. 第一题出现后，指右侧轨迹：**读取历史记忆 → 岗位分析 → 题库检索（RAG）→ 面试官出题**，气泡下方显示题库引用
+4. 故意答得浅（1–2 句），展示评分卡：分数、亮点、薄弱点、下一轮追问方向
+5. 观察下一题如何"抓着薄弱点追问"；再答一轮，看轨迹里的循环
+6. 第 3 轮结束进入报告页（Markdown 渲染），展开问答记录
+7. 点「再面一次」→ 历史记忆框出现 → 再开一场，第一题会优先复测上一场的薄弱点
 
 ## 开发阶段记录
 
@@ -172,7 +205,9 @@ npm run build && npm run start
 - [x] **S4** Zod 结构化输出评分官（`src/s4-scorer.ts`）
 - [x] **S5** 重构出 `lib/` + 命令行完整版（`src/s5-cli.ts`，报告存 `reports/`）
 - [x] **S6.1** Next.js 后端接口（JSON）→ **S6.2** 聊天页面 → **S6.3** SSE 流式 + 轨迹面板 + Markdown 报告
-- [x] **S7.1** 题库 RAG（检索 + 提示词注入 + 引用标签）
-- [x] **S7.2** 跨场次薄弱点记忆（读写 `data/memory.json` + 开场记忆框 + 重点复测）
-- [x] **S7.3** README / 演示脚本 / 验收（Edge 无头浏览器全流程）
-- [x] **S8** Postgres 持久化（`db.ts` + `PostgresSaver` 切换 + `interview_sessions` 表；本地嵌入式 Postgres 实测跨重启恢复）+ 部署说明（Vercel + 托管 Postgres）
+- [x] **S7** 题库 RAG（检索 + 引用标签）+ 跨场次薄弱点记忆 + README / 演示脚本
+- [x] **S8** Postgres 持久化（`PostgresSaver` + `interview_sessions`）+ Vercel + Neon 在线部署
+- [x] **S9** 登录与多用户隔离（`users` / `auth_sessions` / HttpOnly Cookie；记忆与会话按用户隔离）
+- [x] **S10** 自动化评测集（`npm run eval`：评分一致性 + 检索命中率）
+- [x] **S11** 检索升级（模型查询改写 + 同义词扩展 + TF-IDF 加权）
+- [x] **S12** checkpoint 过期清理（`interview_threads` 登记 + 自动/手动清理）

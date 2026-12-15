@@ -18,6 +18,9 @@ import {
   type InterruptPayload,
 } from "@/lib/runtime";
 import { memoryPreview } from "@/lib/memory";
+import { hasDatabase } from "@/lib/db";
+import { LOCAL_USER_ID, getRequestUser } from "@/lib/auth";
+import { registerInterviewThread, touchInterviewThread } from "@/lib/cleanup";
 
 // 用 Node.js 运行时（不是 Edge）：需要 MemorySaver 在进程内存里存档
 export const runtime = "nodejs";
@@ -135,10 +138,18 @@ async function runGraphStream(
   return interruptPayload;
 }
 
-// GET /api/interview：开场表单用，返回历史面试记忆小结（面过几场、本次要重点复测的薄弱点）
-export async function GET() {
+// GET /api/interview：开场表单用，返回当前登录用户的历史面试记忆小结（面过几场、本次要重点复测的薄弱点）
+export async function GET(request: Request) {
   try {
-    return NextResponse.json(await memoryPreview());
+    let userId = LOCAL_USER_ID;
+    if (hasDatabase) {
+      const user = await getRequestUser(request);
+      if (!user) {
+        return NextResponse.json({ status: "error", message: "请先登录" }, { status: 401 });
+      }
+      userId = String(user.id);
+    }
+    return NextResponse.json(await memoryPreview(userId));
   } catch (err) {
     console.error("[/api/interview GET] 读取记忆失败:", err);
     return NextResponse.json({ status: "error", message: "读取历史记忆失败" }, { status: 500 });
@@ -157,6 +168,16 @@ export async function POST(request: Request) {
   }
 
   try {
+    // 0. 登录校验：数据库模式必须登录；本地无数据库模式固定单用户 "local"
+    let userId = LOCAL_USER_ID;
+    if (hasDatabase) {
+      const user = await getRequestUser(request);
+      if (!user) {
+        return NextResponse.json({ status: "error", message: "请先登录" }, { status: 401 });
+      }
+      userId = String(user.id);
+    }
+
     // 取图单例（异步：首次调用要连 Postgres 并建表；本地模式直接返回 MemorySaver 图）
     const graph = await getInterviewGraph();
 
@@ -167,10 +188,13 @@ export async function POST(request: Request) {
       const jd = body.jd?.trim() ? body.jd.trim() : DEFAULT_JD;
       const config = { configurable: { thread_id: threadId } };
 
+      // 登记会话归属和创建时间（清理任务按此表判断哪些会话过期）
+      await registerInterviewThread(threadId, userId);
+
       return sseResponse(async (send) => {
         const payload = await runGraphStream(
           graph,
-          { ...initialInterviewState, jd, level },
+          { ...initialInterviewState, jd, level, userId },
           config,
           send
         );
@@ -223,6 +247,20 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       }
+
+      // 多用户隔离：只允许本人恢复自己的会话，不能凭猜到的 threadId 访问别人的面试
+      if (saved.userId && saved.userId !== userId) {
+        return NextResponse.json(
+          {
+            status: "error",
+            message: "找不到这场面试，threadId 可能不对，或服务已重启（存档在内存里已清空）",
+          },
+          { status: 404 }
+        );
+      }
+
+      // 更新会话的"最近活动时间"（清理任务据此判断是否过期）
+      await touchInterviewThread(threadId);
 
       return sseResponse(async (send) => {
         // 用 Command 把回答送回暂停处，同一个 thread_id 继续跑
