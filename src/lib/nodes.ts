@@ -111,6 +111,10 @@ export async function scoreAnswer(state: InterviewStateType) {
     history,
     scores: [...state.scores, evaluation.score],
     weaknesses: [...state.weaknesses, ...evaluation.weaknesses],
+    rounds: [
+      ...state.rounds,
+      { round: state.round, question: state.question, answer: state.answer, evaluation },
+    ],
   };
 }
 
@@ -125,7 +129,8 @@ export async function writeReport(state: InterviewStateType) {
 ${state.history}`
   );
 
-  // S7.2：写记忆。每条薄弱点截断到 120 字，避免记忆越来越大
+  // 持久化：薄弱点 + 报告正文 + 结构化问答记录（供"我的面试记录"页回看）
+  // 每条薄弱点截断到 120 字，避免记忆越来越大
   try {
     await appendSession(state.userId, {
       date: new Date().toISOString(),
@@ -133,6 +138,8 @@ ${state.history}`
       focus: state.focus,
       scores: state.scores,
       weaknesses: state.weaknesses.map((w) => w.slice(0, 120)),
+      report: String(reply.content),
+      rounds: state.rounds,
     });
   } catch (err) {
     // 记忆写失败不影响报告返回

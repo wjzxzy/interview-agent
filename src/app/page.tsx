@@ -6,8 +6,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import ReactMarkdown from "react-markdown"; // 把模型输出的 Markdown 渲染成标题/列表/表格
 import remarkGfm from "remark-gfm"; // 支持 GFM 扩展语法（表格、删除线等）
+import EvaluationCard from "@/components/EvaluationCard"; // 评分卡组件（聊天页与历史详情页共用）
 import type { BankRef, Evaluation } from "@/lib/state";
 
 // ---------- 类型：和后端接口返回的事件 / JSON 对应 ----------
@@ -118,49 +120,6 @@ async function streamInterview(
 
   if (!final) throw new Error("连接中断，没有收到最终结果");
   return final;
-}
-
-// ---------- 评分卡组件：一个只负责展示 evaluation 的小组件 ----------
-function EvaluationCard({ evaluation }: { evaluation: Evaluation }) {
-  const passed = evaluation.score >= PASS_SCORE;
-  return (
-    <div className="eval">
-      <div className="eval-head">
-        <span className={passed ? "score score-pass" : "score score-fail"}>
-          {evaluation.score}
-          <small>/10</small>
-        </span>
-        <span className={passed ? "badge badge-pass" : "badge badge-fail"}>
-          {passed ? "过关" : "未过关"} · 评分官
-        </span>
-      </div>
-
-      {evaluation.strengths.length > 0 && (
-        <div className="eval-block">
-          <span className="eval-label">亮点</span>
-          <ul>
-            {evaluation.strengths.map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="eval-block">
-        <span className="eval-label">薄弱点</span>
-        <ul>
-          {evaluation.weaknesses.map((s, i) => (
-            <li key={i}>{s}</li>
-          ))}
-        </ul>
-      </div>
-
-      <div className="eval-block">
-        <span className="eval-label">下一轮追问方向</span>
-        <p>{evaluation.followUpHint}</p>
-      </div>
-    </div>
-  );
 }
 
 // ---------- 执行轨迹面板：展示后端推来的节点事件 ----------
@@ -433,12 +392,17 @@ export default function InterviewPage() {
               题库 RAG 参考出题 · 面试官追问 · 评分官按 rubric 打分 · 跨场次记忆复测薄弱点 · 输出评估报告
             </p>
           </div>
-          {auth?.user && (
+          {auth && (!auth.authEnabled || auth.user) && (
             <div className="user-bar">
-              <span className="user-name">{auth.user.username}</span>
-              <button type="button" className="btn-ghost" onClick={handleLogout}>
-                退出登录
-              </button>
+              {auth.user && <span className="user-name">{auth.user.username}</span>}
+              <Link href="/history" className="btn-ghost nav-link">
+                我的记录
+              </Link>
+              {auth.authEnabled && (
+                <button type="button" className="btn-ghost" onClick={handleLogout}>
+                  退出登录
+                </button>
+              )}
             </div>
           )}
         </div>

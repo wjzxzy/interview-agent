@@ -48,13 +48,13 @@ export function ensureAuthTables(pool: pg.Pool): Promise<void> {
 }
 
 // ---------- 密码哈希：scrypt + 随机盐（Node 自带，无需额外依赖） ----------
-function hashPassword(password: string): string {
+export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(password, salt, 64).toString("hex");
   return `${salt}:${hash}`;
 }
 
-function verifyPassword(password: string, stored: string): boolean {
+export function verifyPassword(password: string, stored: string): boolean {
   const [salt, hash] = stored.split(":");
   if (!salt || !hash) return false;
   const candidate = crypto.scryptSync(password, salt, 64);

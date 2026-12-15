@@ -1,5 +1,7 @@
 # interview-agent · AI 模拟面试官
 
+![CI](https://github.com/wjzxzy/interview-agent/actions/workflows/ci.yml/badge.svg)
+
 基于 **TypeScript + LangGraph + DeepSeek** 的多角色 Agent 模拟面试应用：登录后选岗位级别、填岗位描述 JD，面试官按考察方向从题库选题提问，候选人作答后评分官按 rubric（评分标准）打分、针对薄弱点自动追问，结束后输出评估报告；每场面试的薄弱点会被记住（按账号隔离），下一场重点复测。
 
 有 **网页版（Next.js）** 和 **命令行版** 两个入口，共用同一套 LangGraph 图。
@@ -20,6 +22,8 @@
 - **自动化评测**：`npm run eval` 跑评分一致性与检索命中率两套评测集，输出明细到 `reports/eval-latest.md`，不通过退出码 1
 - **checkpoint 过期清理**：`interview_threads` 记录归属与最近活动时间；`CHECKPOINT_RETENTION_DAYS`（默认 7 天）未活动的会话自动清理（24 小时内最多一次），也可 `npm run cleanup` 手动清理
 - **完整页面**：登录 / 注册 → 开场表单（级别 / JD / 历史记忆）→ 聊天气泡 + 评分卡 → Markdown 评估报告 + 完整问答记录
+- **报告与记录持久化**：每场结束把报告正文、逐轮问答（题目 / 回答 / 评分）一起存入 `interview_sessions`；新增「我的面试记录」列表页与详情页（`/history`、`/history/[id]`），随时回看复盘
+- **单元测试与 CI**：Vitest 离线单测覆盖检索、认证校验、清理逻辑、评分 schema；GitHub Actions 自动跑 `tsc + 单测 + build`
 
 ## 技术栈
 
@@ -54,7 +58,8 @@ npm install
 
 npm run dev        # 网页版 → http://localhost:3000
 npm run s5         # 命令行版 → 结束后报告存到 reports/
-npm run eval       # 自动化评测：评分一致性 6 例 + 检索命中 8 例
+npm test           # 离线单元测试（Vitest，不连数据库、不调模型）
+npm run eval       # 在线评测：评分一致性 6 例 + 检索命中 8 例（需真实 API key）
 npm run cleanup    # 手动清理过期 checkpoint（需 DATABASE_URL；可指定天数：npm run cleanup -- 30）
 
 # 生产构建与本地启动
@@ -81,9 +86,12 @@ npm run build && npm run start
 │  ├─ app/
 │  │  ├─ layout.tsx / page.tsx     页面外壳 + 登录 / 聊天主界面（"use client"）
 │  │  ├─ globals.css / icon.svg    全站样式与图标
+│  │  ├─ history/page.tsx + history/[id]/page.tsx   我的面试记录列表 / 详情
 │  │  └─ api/
 │  │     ├─ auth/{me,register,login,logout}/route.ts   登录态、注册、登录、退出
+│  │     ├─ history/route.ts + history/[id]/route.ts   面试记录列表 / 详情（按用户隔离）
 │  │     └─ interview/route.ts    POST SSE 接口 + GET 记忆小结（均需登录）
+│  ├─ components/EvaluationCard.tsx   评分卡组件（聊天页与历史详情页共用）
 │  └─ lib/
 │     ├─ model.ts             模型实例（通用 0.3 / 评分 0）、常量、buildScorePrompt（rubric 锚点）
 │     ├─ state.ts             ScoreSchema、Evaluation、BankRef、InterviewState（含 userId）、initialInterviewState
@@ -91,12 +99,14 @@ npm run build && npm run start
 │     │                       scoreAnswer / writeReport / routeAfterScore
 │     ├─ graph.ts             buildInterviewGraph(checkpointer)
 │     ├─ rag.ts               题库加载、同义词扩展、TF-IDF 检索
-│     ├─ memory.ts            跨场次记忆（Postgres 按 user_id 隔离 / data/memory.json 双实现）
+│     ├─ memory.ts            跨场次记忆 + 历史记录（Postgres 按 user_id 隔离 / data/memory.json 双实现）
 │     ├─ auth.ts              注册登录、scrypt 密码哈希、会话表、Cookie 辅助
 │     ├─ cleanup.ts           interview_threads 登记、过期 checkpoint 清理（自动 + 手动）
 │     ├─ db.ts                pg 连接池（DATABASE_URL，懒创建；本地/托管 SSL 自动判断）
 │     └─ runtime.ts           DEFAULT_JD、getInterviewGraph 异步单例、getInterruptPayload
-├─ next.config.ts / tsconfig.json / package.json
+├─ tests/                     Vitest 单测（rag / auth / cleanup / scoring）
+├─ .github/workflows/ci.yml   GitHub Actions：tsc + 单测 + build
+├─ vitest.config.ts / next.config.ts / tsconfig.json / package.json
 └─ .env / .env.example
 ```
 
@@ -141,12 +151,19 @@ npm run build && npm run start
 
 `GET /api/interview` 返回当前用户的历史记忆小结：`{ sessionCount, weaknesses }`。
 
+### 面试记录接口
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/history` | 当前用户的面试记录列表（摘要：`id`、时间、级别、考察方向、各轮得分、薄弱点数量），按时间倒序；未登录 401 |
+| `GET /api/history/[id]` | 某一场的完整记录：`report`（Markdown）、`rounds`（每轮题目 / 回答 / 评分）、`weaknesses`；按 `id + user_id` 查询，别人的记录返回 404 |
+
 ## 数据库表（全部自动建表 / 自动迁移）
 
 | 表 | 用途 |
 |---|---|
 | `checkpoints` / `checkpoint_blobs` / `checkpoint_writes` / `checkpoint_migrations` | LangGraph `PostgresSaver` 官方表：图状态存档（进行中的面试） |
-| `interview_sessions` | 面试记录：`user_id`、级别、考察方向、每轮得分、薄弱点（jsonb）——跨场次记忆 |
+| `interview_sessions` | 面试记录：`user_id`、级别、考察方向、每轮得分、薄弱点、`report`（报告正文）、`rounds`（逐轮问答 jsonb）——跨场次记忆 + 历史回看 |
 | `interview_threads` | 每场面试的登记：`thread_id`、`user_id`、`created_at`、`updated_at`——归属与清理依据 |
 | `users` / `auth_sessions` | 账号（scrypt 加盐哈希密码）与登录会话（可撤销、30 天过期） |
 | `maintenance_state` | 维护任务节流（记录自动清理上次执行时间） |
@@ -183,7 +200,7 @@ npm run build && npm run start
 - **认证是最小实现**：没有邮箱验证、找回密码、第三方登录与接口限流；公开链接下任何人都能注册，注册用户的调用会消耗你的 DeepSeek 额度（可加邀请码、关闭注册或限流）。
 - **检索仍是词法检索**：查询改写 + 同义词扩展 + TF-IDF 能缓解换说法问题，但不等同于语义向量检索；题库增大或口语化表达多时，建议升级 embedding + pgvector + rerank。
 - **评测集规模小**：14 条用例用于回归烟雾测试，不能覆盖全部问法；模型评分存在随机性，所以分数断言用区间而非精确值。
-- **记忆与清理策略偏简单**：本地 JSON 模式仍是单用户；`interview_sessions` 长期保留不做清理；过期 checkpoint 按"整场最近活动时间"删除，未完成但超过保留期的面试会被清掉。
+- **记忆与清理策略偏简单**：本地 JSON 模式仍是单用户；`interview_sessions`（含报告与问答记录）长期保留、页面暂未提供删除单条记录的入口；过期 checkpoint 按"整场最近活动时间"删除，未完成但超过保留期的面试会被清掉。
 - **checkpoint 清理只覆盖新登记的会话**：接入清理表之前产生的旧 thread 不会被自动列入清理。
 
 ## 2 分钟演示脚本（面试时照着讲）
@@ -195,6 +212,7 @@ npm run build && npm run start
 5. 观察下一题如何"抓着薄弱点追问"；再答一轮，看轨迹里的循环
 6. 第 3 轮结束进入报告页（Markdown 渲染），展开问答记录
 7. 点「再面一次」→ 历史记忆框出现 → 再开一场，第一题会优先复测上一场的薄弱点
+8. 点右上角「我的记录」→ 列表中打开这场面试 → 回看报告与逐轮问答评分
 
 ## 开发阶段记录
 
@@ -211,3 +229,4 @@ npm run build && npm run start
 - [x] **S10** 自动化评测集（`npm run eval`：评分一致性 + 检索命中率）
 - [x] **S11** 检索升级（模型查询改写 + 同义词扩展 + TF-IDF 加权）
 - [x] **S12** checkpoint 过期清理（`interview_threads` 登记 + 自动/手动清理）
+- [x] **S13** 报告与逐轮问答持久化 + 「我的面试记录」列表/详情页 + Vitest 单测（28 例）+ GitHub Actions CI

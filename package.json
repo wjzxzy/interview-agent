@@ -10,6 +10,7 @@
     "s3": "node --import tsx src/s3-interrupt.ts",
     "s4": "node --import tsx src/s4-scorer.ts",
     "s5": "node --import tsx src/s5-cli.ts",
+    "test": "vitest run",
     "eval": "node --import tsx src/eval-scorer.ts",
     "cleanup": "node --import tsx src/cleanup.ts",
     "dev": "next dev",
@@ -36,6 +37,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type pg from "pg";
 import { getPool } from "./db.ts";
+import type { RoundRecord } from "./state.ts";
 
 export interface MemorySession {
   date: string; // ISO 时间
@@ -14,6 +15,18 @@ export interface MemorySession {
   focus: string;
   scores: number[];
   weaknesses: string[];
+  report: string; // 评估报告正文（Markdown）
+  rounds: RoundRecord[]; // 每轮的结构化问答与评分
+}
+
+// "我的面试记录"列表项（不含报告正文和问答明细，详情页再取）
+export interface HistorySummary {
+  id: string;
+  date: string;
+  level: string;
+  focus: string;
+  scores: number[];
+  weaknessCount: number;
 }
 
 // ---------- 本地文件实现（单用户） ----------
@@ -24,8 +37,18 @@ const MEMORY_FILE = path.join(process.cwd(), "data", "memory.json");
 function readSessionsFromFile(): MemorySession[] {
   try {
     const raw = fs.readFileSync(MEMORY_FILE, "utf8");
-    const data = JSON.parse(raw) as { sessions?: MemorySession[] };
-    return Array.isArray(data.sessions) ? data.sessions : [];
+    const data = JSON.parse(raw) as { sessions?: Partial<MemorySession>[] };
+    if (!Array.isArray(data.sessions)) return [];
+    // 兼容早期没有 report / rounds 字段的旧记录
+    return data.sessions.map((s) => ({
+      date: String(s.date ?? ""),
+      level: String(s.level ?? ""),
+      focus: String(s.focus ?? ""),
+      scores: Array.isArray(s.scores) ? (s.scores as number[]) : [],
+      weaknesses: Array.isArray(s.weaknesses) ? (s.weaknesses as string[]) : [],
+      report: typeof s.report === "string" ? s.report : "",
+      rounds: Array.isArray(s.rounds) ? (s.rounds as RoundRecord[]) : [],
+    }));
   } catch {
     return []; // 文件不存在或格式损坏时当作"没有历史"，不让程序崩
   }
@@ -48,11 +71,17 @@ const CREATE_TABLE_SQL = `
     focus text NOT NULL,
     scores jsonb NOT NULL DEFAULT '[]'::jsonb,
     weaknesses jsonb NOT NULL DEFAULT '[]'::jsonb,
-    user_id text NOT NULL DEFAULT 'local'
+    user_id text NOT NULL DEFAULT 'local',
+    report text NOT NULL DEFAULT '',
+    rounds jsonb NOT NULL DEFAULT '[]'::jsonb
   )
 `;
-// 兼容旧表：S8 之前建的 interview_sessions 没有 user_id 列，启动时自动补上
-const ADD_USER_ID_SQL = `ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS user_id text NOT NULL DEFAULT 'local'`;
+// 兼容旧表：早期建的 interview_sessions 没有 user_id / report / rounds 列，启动时自动补上（幂等）
+const ADD_COLUMNS_SQL = [
+  `ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS user_id text NOT NULL DEFAULT 'local'`,
+  `ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS report text NOT NULL DEFAULT ''`,
+  `ALTER TABLE interview_sessions ADD COLUMN IF NOT EXISTS rounds jsonb NOT NULL DEFAULT '[]'::jsonb`,
+];
 
 // 建表/迁移只做一次（幂等 SQL），后续查询不再重复执行
 let tableReady: Promise<void> | undefined;
@@ -60,7 +89,7 @@ function ensureMemoryTable(pool: pg.Pool): Promise<void> {
   if (!tableReady) {
     tableReady = (async () => {
       await pool.query(CREATE_TABLE_SQL);
-      await pool.query(ADD_USER_ID_SQL);
+      for (const sql of ADD_COLUMNS_SQL) await pool.query(sql);
     })().catch((err) => {
       tableReady = undefined; // 失败不缓存，下次重试
       throw err;
@@ -72,7 +101,7 @@ function ensureMemoryTable(pool: pg.Pool): Promise<void> {
 async function readSessionsFromDb(pool: pg.Pool, userId: string): Promise<MemorySession[]> {
   await ensureMemoryTable(pool);
   const result = await pool.query(
-    `SELECT created_at, level, focus, scores, weaknesses
+    `SELECT created_at, level, focus, scores, weaknesses, report, rounds
      FROM interview_sessions WHERE user_id = $1 ORDER BY id ASC`,
     [userId]
   );
@@ -82,20 +111,24 @@ async function readSessionsFromDb(pool: pg.Pool, userId: string): Promise<Memory
     focus: String(row.focus ?? ""),
     scores: Array.isArray(row.scores) ? (row.scores as number[]) : [],
     weaknesses: Array.isArray(row.weaknesses) ? (row.weaknesses as string[]) : [],
+    report: String(row.report ?? ""),
+    rounds: Array.isArray(row.rounds) ? (row.rounds as RoundRecord[]) : [],
   }));
 }
 
 async function appendSessionToDb(pool: pg.Pool, userId: string, session: MemorySession): Promise<void> {
   await ensureMemoryTable(pool);
   await pool.query(
-    `INSERT INTO interview_sessions (level, focus, scores, weaknesses, user_id)
-     VALUES ($1, $2, $3::jsonb, $4::jsonb, $5)`,
+    `INSERT INTO interview_sessions (level, focus, scores, weaknesses, user_id, report, rounds)
+     VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7::jsonb)`,
     [
       session.level,
       session.focus,
       JSON.stringify(session.scores),
       JSON.stringify(session.weaknesses),
       userId,
+      session.report,
+      JSON.stringify(session.rounds),
     ]
   );
 }
@@ -117,6 +150,77 @@ export async function appendSession(userId: string, session: MemorySession): Pro
     return;
   }
   appendSessionToFile(session);
+}
+
+// ---------- 历史记录查询（"我的面试记录"页用） ----------
+
+// 列表：按时间倒序，只返回摘要（不含报告正文与问答明细）
+export async function listHistory(userId: string): Promise<HistorySummary[]> {
+  const pool = getPool();
+  if (pool) {
+    await ensureMemoryTable(pool);
+    const result = await pool.query(
+      `SELECT id, created_at, level, focus, scores, weaknesses
+       FROM interview_sessions WHERE user_id = $1 ORDER BY id DESC`,
+      [userId]
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      date: new Date(row.created_at as string | Date).toISOString(),
+      level: String(row.level ?? ""),
+      focus: String(row.focus ?? ""),
+      scores: Array.isArray(row.scores) ? (row.scores as number[]) : [],
+      weaknessCount: Array.isArray(row.weaknesses) ? row.weaknesses.length : 0,
+    }));
+  }
+
+  // 本地文件模式：用数组下标当 id（倒序返回）
+  const sessions = readSessionsFromFile();
+  return sessions
+    .map((s, index) => ({ s, id: String(index) }))
+    .reverse()
+    .map(({ s, id }) => ({
+      id,
+      date: s.date,
+      level: s.level,
+      focus: s.focus,
+      scores: s.scores,
+      weaknessCount: s.weaknesses.length,
+    }));
+}
+
+// 详情：按 id 取某一场的完整记录；必须同时匹配 userId（防止越权查看别人的记录）
+export async function getHistorySession(
+  userId: string,
+  id: string
+): Promise<MemorySession | null> {
+  const pool = getPool();
+  if (pool) {
+    await ensureMemoryTable(pool);
+    const numericId = Number(id);
+    if (!Number.isInteger(numericId) || numericId <= 0) return null;
+    const result = await pool.query(
+      `SELECT created_at, level, focus, scores, weaknesses, report, rounds
+       FROM interview_sessions WHERE id = $1 AND user_id = $2`,
+      [numericId, userId]
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      date: new Date(row.created_at as string | Date).toISOString(),
+      level: String(row.level ?? ""),
+      focus: String(row.focus ?? ""),
+      scores: Array.isArray(row.scores) ? (row.scores as number[]) : [],
+      weaknesses: Array.isArray(row.weaknesses) ? (row.weaknesses as string[]) : [],
+      report: String(row.report ?? ""),
+      rounds: Array.isArray(row.rounds) ? (row.rounds as RoundRecord[]) : [],
+    };
+  }
+
+  const index = Number(id);
+  const sessions = readSessionsFromFile();
+  if (!Number.isInteger(index) || index < 0 || index >= sessions.length) return null;
+  return sessions[index];
 }
 
 // 从最近几场面试里提取薄弱点：越新的越靠前，去重，最多取 maxItems 条

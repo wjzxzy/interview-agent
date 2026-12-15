@@ -22,6 +22,14 @@ export interface BankRef {
   question: string;
 }
 
+// 单轮问答记录（结构化保存，用于复盘页展示和历史报告持久化）
+export interface RoundRecord {
+  round: number;
+  question: string;
+  answer: string;
+  evaluation: Evaluation;
+}
+
 // ---------- 面试状态（state） ----------
 export const InterviewState = Annotation.Root({
   jd: Annotation<string>(),
@@ -42,6 +50,8 @@ export const InterviewState = Annotation.Root({
   weaknesses: Annotation<string[]>(),
   // 多用户隔离：当前面试归属的用户（数据库模式下是 users.id 的字符串，本地模式固定 "local"）
   userId: Annotation<string>(),
+  // 每一轮的结构化问答与评分（随报告一起持久化，供"我的面试记录"详情页展示）
+  rounds: Annotation<RoundRecord[]>(),
 });
 
 export type InterviewStateType = typeof InterviewState.State;
@@ -62,4 +72,5 @@ export const initialInterviewState: InterviewStateType = {
   scores: [],
   weaknesses: [],
   userId: "local",
+  rounds: [],
 };
