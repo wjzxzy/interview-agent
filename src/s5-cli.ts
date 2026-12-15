@@ -4,13 +4,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline/promises";
-import { MemorySaver, Command } from "@langchain/langgraph";
-import { buildInterviewGraph } from "./lib/graph.ts";
+import { Command } from "@langchain/langgraph";
 import { initialInterviewState, type InterviewStateType } from "./lib/state.ts";
-// 默认岗位描述和"从暂停结果取问题"的辅助函数挪到了 lib/runtime.ts，和网页后端共用
-import { DEFAULT_JD, getInterruptPayload } from "./lib/runtime.ts";
+// 默认岗位描述、图单例、"从暂停结果取问题"的辅助函数都在 lib/runtime.ts，和网页后端共用
+import { DEFAULT_JD, getInterviewGraph, getInterruptPayload } from "./lib/runtime.ts";
+import { hasDatabase } from "./lib/db.ts";
 
-const graph = buildInterviewGraph(new MemorySaver());
+// 配了 DATABASE_URL 会连 Postgres 存档，否则内存存档
+console.log(`存储模式：${hasDatabase ? "Postgres（DATABASE_URL）" : "本地内存 + data/memory.json"}`);
+const graph = await getInterviewGraph();
 
 // 同一场面试必须用同一个 thread_id，恢复暂停时才能找到对应的存档
 const config = { configurable: { thread_id: `interview-${Date.now()}` } };

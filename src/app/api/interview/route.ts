@@ -115,7 +115,7 @@ function sseResponse(run: (send: SendFn) => Promise<void>): Response {
 // 用 graph.stream(..., { streamMode: "updates" }) 逐步执行图：
 // 每跑完一个节点就产出一块 { 节点名: 该节点返回的更新 }；遇到 interrupt 会产出一块 { __interrupt__: [...] } 并结束本次流
 async function runGraphStream(
-  graph: ReturnType<typeof getInterviewGraph>,
+  graph: Awaited<ReturnType<typeof getInterviewGraph>>,
   input: unknown,
   config: { configurable: { thread_id: string } },
   send: SendFn
@@ -137,7 +137,12 @@ async function runGraphStream(
 
 // GET /api/interview：开场表单用，返回历史面试记忆小结（面过几场、本次要重点复测的薄弱点）
 export async function GET() {
-  return NextResponse.json(memoryPreview());
+  try {
+    return NextResponse.json(await memoryPreview());
+  } catch (err) {
+    console.error("[/api/interview GET] 读取记忆失败:", err);
+    return NextResponse.json({ status: "error", message: "读取历史记忆失败" }, { status: 500 });
+  }
 }
 
 export async function POST(request: Request) {
@@ -151,9 +156,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const graph = getInterviewGraph();
-
   try {
+    // 取图单例（异步：首次调用要连 Postgres 并建表；本地模式直接返回 MemorySaver 图）
+    const graph = await getInterviewGraph();
+
     // ---------- 开始一场面试 ----------
     if (body.action === "start") {
       const threadId = crypto.randomUUID(); // 生成一个唯一编号，当作这场面试的存档编号

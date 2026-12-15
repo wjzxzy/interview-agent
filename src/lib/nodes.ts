@@ -11,7 +11,7 @@ const scorer = model.withStructuredOutput(ScoreSchema, { name: "score_answer" })
 
 // S7.2：读取历史面试记忆，取出最近几场暴露的薄弱点，供出题节点重点复测
 export async function loadMemory(_state: InterviewStateType) {
-  const sessions = readSessions();
+  const sessions = await readSessions();
   const pastWeaknesses = recentWeaknesses(sessions);
   return { pastWeaknesses };
 }
@@ -116,9 +116,9 @@ export async function writeReport(state: InterviewStateType) {
 ${state.history}`
   );
 
-  // S7.2：写记忆。每条薄弱点截断到 120 字，避免记忆文件越滚越大
+  // S7.2：写记忆。每条薄弱点截断到 120 字，避免记忆越来越大
   try {
-    appendSession({
+    await appendSession({
       date: new Date().toISOString(),
       level: state.level,
       focus: state.focus,
