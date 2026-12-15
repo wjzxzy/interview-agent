@@ -1,0 +1,222 @@
+[
+  {
+    "id": "ts-01",
+    "topic": "TypeScript",
+    "difficulty": "基础",
+    "question": "any、unknown、never 有什么区别？什么场景下应该用 unknown 而不是 any？",
+    "keyPoints": [
+      "any 关闭类型检查，unknown 是类型安全的顶层类型，使用前必须先收窄",
+      "never 表示永远不会发生的值，常用于穷尽检查",
+      "catch 块中的错误、第三方返回值优先用 unknown"
+    ]
+  },
+  {
+    "id": "ts-02",
+    "topic": "TypeScript",
+    "difficulty": "基础",
+    "question": "interface 和 type 的区别是什么？定义对象类型时你会怎么选？",
+    "keyPoints": [
+      "interface 可声明合并、更适合面向对象或公共 API",
+      "type 可定义联合类型、交叉类型、条件类型等",
+      "团队内保持一致，不混用"
+    ]
+  },
+  {
+    "id": "ts-03",
+    "topic": "TypeScript",
+    "difficulty": "进阶",
+    "question": "什么是泛型？它在 LangChain 的 invoke、Runnable 这类 API 里体现在哪里？",
+    "keyPoints": [
+      "泛型把类型当作参数，让函数/类在不同输入类型下保持类型安全",
+      "Runnable<Input, Output>、z.infer 推导 schema 类型都是泛型",
+      "能用 unknown 推断出具体类型"
+    ]
+  },
+  {
+    "id": "lc-01",
+    "topic": "LangChain",
+    "difficulty": "基础",
+    "question": "LangChain 中 Chain 和 Agent 的核心区别是什么？各自适合什么场景？",
+    "keyPoints": [
+      "Chain 是预定义的确定性流程，输入输出路径固定",
+      "Agent 由模型在循环中动态决定调用哪个工具和下一步",
+      "固定流水线用 Chain，步骤不确定、需动态决策用 Agent"
+    ]
+  },
+  {
+    "id": "lc-02",
+    "topic": "LangChain",
+    "difficulty": "基础",
+    "question": "什么是 Prompt Template？和直接字符串拼接相比有什么好处？",
+    "keyPoints": [
+      "把提示词做成带变量的模板，便于复用和统一管理",
+      "角色消息（system/human）、占位符校验、防止遗漏变量",
+      "方便做版本管理、评测和替换模型"
+    ]
+  },
+  {
+    "id": "lc-03",
+    "topic": "LangChain",
+    "difficulty": "进阶",
+    "question": "什么是结构化输出（structured output）？怎么保证模型返回的结果能被程序可靠解析？",
+    "keyPoints": [
+      "用 schema 约束输出字段和类型，框架自动解析为对象",
+      "少用正则从自由文本里抠字段，字段解析不可靠",
+      "schema 描述清晰、数值范围校验、失败重试"
+    ]
+  },
+  {
+    "id": "lg-01",
+    "topic": "LangGraph",
+    "difficulty": "基础",
+    "question": "StateGraph 里的 State、Node、Edge 分别是什么？一个最小图长什么样？",
+    "keyPoints": [
+      "State 是全流程共享的数据结构",
+      "Node 是接收 state 并返回部分更新的函数",
+      "Edge 决定节点连接顺序，START/END 是出入口"
+    ]
+  },
+  {
+    "id": "lg-02",
+    "topic": "LangGraph",
+    "difficulty": "进阶",
+    "question": "什么是条件边？怎么用条件边实现循环和终止条件？",
+    "keyPoints": [
+      "路由函数读取 state 返回目标节点名",
+      "边可以指回前面的节点形成循环",
+      "用轮数计数器、过关分数等明确终止条件，防止死循环"
+    ]
+  },
+  {
+    "id": "lg-03",
+    "topic": "LangGraph",
+    "difficulty": "进阶",
+    "question": "interrupt 和 checkpointer 分别解决什么问题？图暂停后如何恢复执行？",
+    "keyPoints": [
+      "interrupt 让节点暂停并等待外部输入",
+      "checkpointer 每一步保存状态，同一 thread_id 可恢复",
+      "恢复时用 Command resume 把输入送回暂停处，节点会重新执行"
+    ]
+  },
+  {
+    "id": "lg-04",
+    "topic": "LangGraph",
+    "difficulty": "进阶",
+    "question": "为什么需要 thread_id？MemorySaver 和数据库 checkpointer 有什么区别？",
+    "keyPoints": [
+      "thread_id 标识一场对话/任务的存档编号",
+      "MemorySaver 存进程内存，重启即丢失，只适合本地演示",
+      "生产用 Postgres/SQLite 等持久化 checkpointer 支持多实例"
+    ]
+  },
+  {
+    "id": "rag-01",
+    "topic": "RAG",
+    "difficulty": "基础",
+    "question": "什么是 RAG？它的完整流程有哪些步骤？",
+    "keyPoints": [
+      "检索增强生成：先检索相关资料再让模型回答",
+      "离线：加载文档、切分、向量化、入库",
+      "在线：问题向量化、检索、重排、拼上下文、生成并引用来源"
+    ]
+  },
+  {
+    "id": "rag-02",
+    "topic": "RAG",
+    "difficulty": "进阶",
+    "question": "文档切分（chunk）的大小怎么定？太大和太小各有什么问题？",
+    "keyPoints": [
+      "太大检索不精准、浪费上下文，太小丢上下文语义",
+      "按语义结构切分并保留重叠 overlap",
+      "需要结合评测调参，不是固定值"
+    ]
+  },
+  {
+    "id": "rag-03",
+    "topic": "RAG",
+    "difficulty": "进阶",
+    "question": "如何评估 RAG 的检索效果？召回率、精确率和重排分别是什么？",
+    "keyPoints": [
+      "召回率：相关文档被找回来的比例；精确率：找回来的里面相关的比例",
+      "重排 rerank：对初检结果二次精细排序",
+      "需要构建评测集，度量检索与生成两个阶段"
+    ]
+  },
+  {
+    "id": "agent-01",
+    "topic": "Agent",
+    "difficulty": "基础",
+    "question": "什么是工具调用（tool calling）？模型是如何决定调用哪个工具的？",
+    "keyPoints": [
+      "模型输出结构化的工具名和参数，由程序执行并把结果返回给模型",
+      "工具的名称、描述、参数 schema 决定模型如何选择",
+      "模型不直接执行工具，只负责决策"
+    ]
+  },
+  {
+    "id": "agent-02",
+    "topic": "Agent",
+    "difficulty": "进阶",
+    "question": "ReAct 循环是什么？工程上如何防止 Agent 陷入死循环或成本失控？",
+    "keyPoints": [
+      "Thought → Action → Observation 的循环推理与行动",
+      "最大步数/最大轮数、超时、预算上限、无进展检测",
+      "工具调用失败的重试与降级策略"
+    ]
+  },
+  {
+    "id": "agent-03",
+    "topic": "Agent",
+    "difficulty": "进阶",
+    "question": "多 Agent 和单体 Agent 怎么选？多 Agent 之间如何交接任务、共享状态？",
+    "keyPoints": [
+      "任务可清晰分工、需要不同提示词/工具时用多 Agent",
+      "简单任务单 Agent 够用，多 Agent 增加复杂度和成本",
+      "通过共享状态、handoff、子图等方式交接"
+    ]
+  },
+  {
+    "id": "eng-01",
+    "topic": "工程实践",
+    "difficulty": "基础",
+    "question": "调用大模型超时或失败时怎么重试？哪些错误不应该重试？",
+    "keyPoints": [
+      "区分可重试（超时、429 限流、5xx）和不可重试（400 参数错误、401/403）",
+      "指数退避 + 最大重试次数 + 抖动",
+      "写操作要注意幂等性，避免重复执行"
+    ]
+  },
+  {
+    "id": "eng-02",
+    "topic": "工程实践",
+    "difficulty": "基础",
+    "question": "如何控制大模型的 token 成本？流式输出对首字延迟有什么帮助？",
+    "keyPoints": [
+      "精简提示词、限制输出长度、缓存、选择合适模型",
+      "流式输出边生成边返回，显著降低用户感知的首字延迟",
+      "记录每次调用的 token 用量便于分析和设预算"
+    ]
+  },
+  {
+    "id": "eng-03",
+    "topic": "工程实践",
+    "difficulty": "进阶",
+    "question": "什么是提示词注入？在带工具的 Agent 里如何降低风险？",
+    "keyPoints": [
+      "用户输入或外部文档里夹带指令诱导模型越权",
+      "工具最小权限、敏感操作人工确认、输入输出校验",
+      "不要把模型输出当可信指令直接执行"
+    ]
+  },
+  {
+    "id": "eng-04",
+    "topic": "工程实践",
+    "difficulty": "基础",
+    "question": "SSE 和 WebSocket 有什么区别？为什么很多 AI 对话场景用 SSE？",
+    "keyPoints": [
+      "SSE 是服务器到浏览器的单向推送，基于普通 HTTP，自动重连",
+      "WebSocket 是全双工长连接，适合双向实时交互",
+      "聊天流式响应主要是服务端推送，SSE 更简单够用"
+    ]
+  }
+]
