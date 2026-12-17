@@ -116,8 +116,8 @@ function sseResponse(run: (send: SendFn) => Promise<void>): Response {
       try {
         await run(send);
       } catch (err) {
-        console.error("[/api/interview] 流式处理失败:", err);
-        send({ type: "error", message: err instanceof Error ? err.message : "未知错误" });
+        console.error("[/api/interview] 流式处理失败", err instanceof Error ? err.name : "Error");
+        send({ type: "error", message: "本次处理未完成，请稍后重试。" });
       } finally {
         try { controller.close(); } catch { /* 客户端已关闭连接 */ }
       }
@@ -333,9 +333,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   } catch (err) {
-    console.error("[/api/interview] 处理失败:", err);
+    console.error("[/api/interview] 处理失败", err instanceof Error ? err.name : "Error");
     return NextResponse.json(
-      { status: "error", message: err instanceof Error ? err.message : "未知错误" },
+      { status: "error", message: "暂时无法读取面试进度，请稍后重试。" },
       { status: 500 }
     );
   }

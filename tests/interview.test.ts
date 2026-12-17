@@ -26,10 +26,10 @@ vi.mock("../src/lib/model.ts", () => ({
         const score = scoreQueue.shift();
         if (score === undefined) throw new Error("score queue empty");
         const d = { score, reason: "evidence" };
-        return {
+        return { parsed: {
           dimensions: { accuracy: d, coverage: d, depth: d, practice: d, clarity: d },
           referenceAnswer: "example", strengths: [], weaknesses: [], followUpHint: "hint",
-        };
+        } };
       },
     }),
   },
@@ -135,7 +135,7 @@ describe("面试恢复接口", () => {
 
   it("评分失败后使用已保存的回答重试", async () => {
     const { threadId } = (await lastEvent({ action: "start" })).data;
-    expect((await lastEvent({ action: "answer", threadId, round: 1, answer: "原文" })).type).toBe("error");
+    expect(await lastEvent({ action: "answer", threadId, round: 1, answer: "原文" })).toEqual({ type: "error", message: "本次处理未完成，请稍后重试。" });
     scoreQueue = [9];
     const result = await lastEvent({ action: "resume", threadId });
     expect(result.data).toMatchObject({ status: "report", rounds: [{ answer: "原文" }] });
@@ -145,7 +145,7 @@ describe("面试恢复接口", () => {
     const { threadId } = (await lastEvent({ action: "start" })).data;
     scoreQueue = [score];
     failGeneration = true;
-    expect((await lastEvent({ action: "answer", threadId, round: 1, answer: "原文" })).type).toBe("error");
+    expect(await lastEvent({ action: "answer", threadId, round: 1, answer: "原文" })).toEqual({ type: "error", message: "本次处理未完成，请稍后重试。" });
     failGeneration = false;
     const result = await lastEvent({ action: "resume", threadId });
     expect(result.data).toMatchObject({
