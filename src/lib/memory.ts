@@ -34,31 +34,46 @@ export interface HistorySummary {
 // 本地开发时 process.cwd() 就是项目根目录，所以文件在 面试模拟/data/memory.json
 const MEMORY_FILE = path.join(process.cwd(), "data", "memory.json");
 
-function readSessionsFromFile(): MemorySession[] {
+function readArchive() {
   try {
     const raw = fs.readFileSync(MEMORY_FILE, "utf8");
     const data = JSON.parse(raw) as { sessions?: Partial<MemorySession>[] };
-    if (!Array.isArray(data.sessions)) return [];
-    // 兼容早期没有 report / rounds 字段的旧记录
-    return data.sessions.map((s) => ({
-      date: String(s.date ?? ""),
-      level: String(s.level ?? ""),
-      focus: String(s.focus ?? ""),
-      scores: Array.isArray(s.scores) ? (s.scores as number[]) : [],
-      weaknesses: Array.isArray(s.weaknesses) ? (s.weaknesses as string[]) : [],
-      report: typeof s.report === "string" ? s.report : "",
-      rounds: Array.isArray(s.rounds) ? (s.rounds as RoundRecord[]) : [],
-    }));
-  } catch {
-    return []; // 文件不存在或格式损坏时当作"没有历史"，不让程序崩
+    if (!Array.isArray(data?.sessions) || data.sessions.some(s => !s || typeof s !== "object" || Array.isArray(s))) {
+      throw new Error("历史文件结构异常，已停止写入");
+    }
+    return { ...data, sessions: data.sessions };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { sessions: [] as Partial<MemorySession>[] };
+    throw error;
   }
 }
 
+function readSessionsFromFile(): MemorySession[] {
+  const data = readArchive();
+  // 兼容早期没有 report / rounds 字段的旧记录
+  return data.sessions.map((s) => ({
+    date: String(s.date ?? ""),
+    level: String(s.level ?? ""),
+    focus: String(s.focus ?? ""),
+    scores: Array.isArray(s.scores) ? (s.scores as number[]) : [],
+    weaknesses: Array.isArray(s.weaknesses) ? (s.weaknesses as string[]) : [],
+    report: typeof s.report === "string" ? s.report : "",
+    rounds: Array.isArray(s.rounds) ? (s.rounds as RoundRecord[]) : [],
+  }));
+}
+
 function appendSessionToFile(session: MemorySession): void {
-  const sessions = readSessionsFromFile();
-  sessions.push(session);
+  const archive = readArchive();
+  archive.sessions.push(session);
   fs.mkdirSync(path.dirname(MEMORY_FILE), { recursive: true });
-  fs.writeFileSync(MEMORY_FILE, JSON.stringify({ sessions }, null, 2), "utf8");
+  // 同目录写完再替换，保留旧版本的未知字段，避免中途失败截断历史。
+  const temp = MEMORY_FILE + "." + crypto.randomUUID() + ".tmp";
+  try {
+    fs.writeFileSync(temp, JSON.stringify(archive, null, 2), { flag: "wx", encoding: "utf8" });
+    fs.renameSync(temp, MEMORY_FILE);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 }
 
 // ---------- Postgres 实现（按 user_id 隔离） ----------
@@ -225,7 +240,7 @@ export async function getHistorySession(
 
 // 从最近几场面试里提取薄弱点：越新的越靠前，去重，最多取 maxItems 条
 export function recentWeaknesses(
-  sessions: MemorySession[],
+  sessions: Pick<MemorySession, "weaknesses">[],
   maxSessions = 2,
   maxItems = 4
 ): string[] {
@@ -244,7 +259,21 @@ export function recentWeaknesses(
 export async function memoryPreview(
   userId: string
 ): Promise<{ sessionCount: number; weaknesses: string[] }> {
-  const sessions = await readSessions(userId);
+  const pool = getPool();
+  if (pool) {
+    await ensureMemoryTable(pool);
+    // 开场无需从数据库下载历次长报告和完整问答。
+    const { rows } = await pool.query(
+      `SELECT weaknesses, COUNT(*) OVER () AS total
+       FROM interview_sessions WHERE user_id = $1 ORDER BY id DESC LIMIT 2`,
+      [userId]
+    );
+    const recent = rows.map(row => ({
+      weaknesses: Array.isArray(row.weaknesses) ? row.weaknesses : [],
+    })).reverse();
+    return { sessionCount: Number(rows[0]?.total ?? 0), weaknesses: recentWeaknesses(recent) };
+  }
+  const sessions = readSessionsFromFile();
   return {
     sessionCount: sessions.length,
     weaknesses: recentWeaknesses(sessions),

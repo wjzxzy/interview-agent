@@ -30,6 +30,7 @@ export function buildInterviewGraph(checkpointer: BaseCheckpointSaver) {
     .addEdge("askQuestion", "humanAnswer")
     .addEdge("humanAnswer", "scoreAnswer")
     .addConditionalEdges("scoreAnswer", routeAfterScore, {
+      retrieveBank: "retrieveBank",
       askQuestion: "askQuestion",
       report: "writeReport",
     })

@@ -1,12 +1,3 @@
-// 题库检索（RAG 的检索环节，S7.1 升级版）：
-// 在"中文二元组 + 英文词"匹配的基础上加了两层改进：
-//   1. 同义词扩展：data/synonyms.json 里把"工具调用 / tool calling / 函数调用"这类同义表达归为一组，
-//      查询里出现组内任意一个词，就把整组词都加进查询（解决"换种说法就搜不到"的问题）
-//   2. TF-IDF 加权：越少见的词权重越高（"工作流"比"的/是"这种高频二元组更有区分度），减少通用词干扰
-// 另外，retrieveBank 节点会先让模型把考察方向改写成多个检索关键词（查询改写），再喂给这里；
-// 真正处理任意语义改写（比如"怎么防止模型乱调工具"→ 工具调用权限）仍需 embedding 向量检索，
-// 题库上千条或语义跨度大时应升级到 embedding + 向量库 + rerank。
-
 import bankData from "../../data/question-bank.json";
 import synonymData from "../../data/synonyms.json";
 import type { BankRef } from "./state.ts";
@@ -16,91 +7,74 @@ export interface BankQuestion extends BankRef {
   difficulty: string;
 }
 
-export const questionBank = bankData as BankQuestion[];
+export const questionBank: BankQuestion[] = bankData;
 
-// 把一段文本切成"可比较的小单元"：
-//   英文/数字按整个词（langgraph、typescript、5xx）；
-//   中文没有空格，按相邻两个字切（二元组 bigram），比如"向量检索" → "向量"、"量检"、"检索"
+// 保留技术标识符中的点与下划线。中文二元组不跨标点、空格或英文拼接。
+const stopWords = new Set(["要这","样做","什么","是什","么是","么要","如何","怎么","为何","为什","这样","一个","哪些","有什","以及","可以","是否","应该","请问","介绍","一下","the","and","of","in","to","a"]);
+function normalize(text: string) {
+  return text.normalize("NFKC").replace(/\bReAct\b/g, "react_agent").toLowerCase();
+}
+
 export function tokenize(text: string): string[] {
-  const lower = text.toLowerCase();
-  const words = lower.match(/[a-z0-9+#.]+/g) ?? [];
-  const han = lower.replace(/[^\u4e00-\u9fa5]/g, "");
-  const bigrams: string[] = [];
-  for (let i = 0; i < han.length - 1; i++) {
-    bigrams.push(han.slice(i, i + 2));
+  const tokens: string[] = [];
+  for (const part of normalize(text).match(/[a-z0-9]+(?:[._][a-z0-9]+)*(?:\+\+|#)?|[\u4e00-\u9fff]+/g) ?? []) {
+    if (/^[a-z0-9]/.test(part)) tokens.push(part);
+    else for (let i = 1; i < part.length; i++) tokens.push(part.slice(i - 1, i + 1));
   }
-  return [...words, ...bigrams];
+  // 复合标识符也索引所属对象，如 Promise.allSettled 可由 Promise 检索到。
+  for (const word of tokens.filter(t => t.includes("."))) tokens.push(word.split(".")[0]);
+  return tokens.filter(t => !stopWords.has(t));
 }
 
-// ---------- 同义词扩展表 ----------
-// 每个同义组把所有成员切成 token，组内任意 token 都能"激活"整组 token
-const synonymMap = new Map<string, Set<string>>();
-for (const group of synonymData as string[][]) {
-  const groupTokens = new Set<string>(group.flatMap((term) => tokenize(term)));
-  for (const token of groupTokens) {
-    const existing = synonymMap.get(token) ?? new Set<string>();
-    for (const t of groupTokens) existing.add(t);
-    synonymMap.set(token, existing);
-  }
+// 同义词按完整短语触发。英文要落在词边界上，避免 ts 命中 events。
+function phrase(term: string) {
+  const value = normalize(term);
+  const escaped = value.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&").replace(/ +/g, "\\s*");
+  return new RegExp((/^\w/.test(value) ? "\\b" : "") + escaped + (/\w$/.test(value) ? "\\b" : ""));
 }
+const groups = synonymData.map(terms => ({
+  patterns: terms.map(phrase), tokens: new Set(terms.flatMap(tokenize)),
+}));
 
-// 把查询 token 集合按同义词表扩展（返回新集合，不修改原集合）
 export function expandQueryTokens(text: string): Set<string> {
-  const base = new Set(tokenize(text));
-  const expanded = new Set(base);
-  for (const token of base) {
-    const syns = synonymMap.get(token);
-    if (syns) {
-      for (const s of syns) expanded.add(s);
+  const expanded = new Set(tokenize(text));
+  const query = normalize(text);
+  for (const group of groups) {
+    if (group.patterns.some(pattern => pattern.test(query))) {
+      for (const t of group.tokens) expanded.add(t);
     }
   }
   return expanded;
 }
 
-// ---------- 文档索引与 IDF ----------
-// 每道题切成 token 集合；df(token) = 有多少道题包含这个 token
-const docTokenSets = questionBank.map(
-  (item) => new Set(tokenize(`${item.topic} ${item.question} ${item.keyPoints.join(" ")}`))
-);
+const df = new Map<string, number>();
+const index = questionBank.map(item => {
+  const title = new Set(tokenize(item.question));
+  const aliases = synonymData.filter(group => group.includes(normalize(item.topic))).flat().map(phrase);
+  const body = new Set(tokenize(item.keyPoints.join(" ")));
+  for (const token of new Set([...title, ...body])) df.set(token, (df.get(token) ?? 0) + 1);
+  return { item, topic: phrase(item.topic), aliases, title, body };
+});
 
-const docFreq = new Map<string, number>();
-for (const docSet of docTokenSets) {
-  for (const token of docSet) {
-    docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
-  }
-}
-
-// IDF：越少见的词权重越高；对数平滑避免长尾词权重爆炸
-function idf(token: string): number {
-  const df = docFreq.get(token) ?? 0;
-  return Math.log(1 + questionBank.length / (1 + df));
-}
-
-// 检索：给一段查询文本，返回得分最高的 k 道题（没有命中就返回空数组）
 export function retrieveQuestions(query: string, k = 3): Array<BankRef & { score: number }> {
-  const queryTokens = expandQueryTokens(query);
-  if (queryTokens.size === 0) return [];
-  const lowerQuery = query.toLowerCase();
-
-  const scored = questionBank.map((item, index) => {
-    const docTokens = docTokenSets[index];
-    let score = 0;
-    for (const token of queryTokens) {
-      if (docTokens.has(token)) score += idf(token);
+  if (!Number.isInteger(k) || k < 1) return [];
+  const direct = new Set(tokenize(query));
+  const expanded = expandQueryTokens(query);
+  const normalized = normalize(query);
+  const terms = [...expanded].filter(t => df.has(t)).map(t => ({
+    token: t,
+    weight: Math.log(1 + index.length / (1 + df.get(t)!)) * (direct.has(t) ? 1 : 0.55),
+  }));
+  return index.map(({ item, topic, aliases, title, body }) => {
+    let score = topic.test(normalized) ? 4 : aliases.some(p => p.test(normalized)) ? 3 : 0;
+    for (const { token, weight } of terms) {
+      if (title.has(token)) score += weight;
+      else if (body.has(token)) score += weight * 0.45;
     }
-    // 主题名（LangGraph、RAG、Agent…）整词命中查询时额外加权，比零散字词更可信
-    if (lowerQuery.includes(item.topic.toLowerCase())) score += 3;
-    return { item, score };
-  });
-
-  return scored
-    .filter((s) => s.score > 0)
+    return { id: item.id, topic: item.topic, question: item.question, score };
+  }).filter(h => h.score > 0)
     .sort((a, b) => b.score - a.score)
+    .filter((h, _, hits) => h.score >= hits[0].score * 0.2)
     .slice(0, k)
-    .map(({ item, score }) => ({
-      id: item.id,
-      topic: item.topic,
-      question: item.question,
-      score: Math.round(score * 100) / 100,
-    }));
+    .map(h => ({ ...h, score: Math.round(h.score * 100) / 100 }));
 }

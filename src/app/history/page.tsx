@@ -6,14 +6,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
-interface HistorySummary {
-  id: string;
-  date: string;
-  level: string;
-  focus: string;
-  scores: number[];
-  weaknessCount: number;
-}
+import ScoreTrend from "@/components/ScoreTrend";
+import type { HistorySummary } from "@/lib/memory";
 
 interface AuthInfo {
   authEnabled: boolean;
@@ -99,6 +93,7 @@ export default function HistoryPage() {
         </section>
       )}
 
+      {!loading && <ScoreTrend sessions={sessions} />}
       {!loading && sessions.length > 0 && (
         <ul className="history-list">
           {sessions.map((s) => {

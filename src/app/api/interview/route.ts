@@ -4,9 +4,10 @@
 //   整轮结束时推一条 { type: "result", data: {...} }（和之前 JSON 结构一样的问题/报告）
 //   出错时推 { type: "error", message }（参数校验类错误仍返回普通 JSON + 对应 HTTP 状态码）
 //
-// 请求体两种：
+// 请求体三种：
 //   { "action": "start",  "level": "实习" | "校招", "jd"?: "可选岗位描述" }
-//   { "action": "answer", "threadId": "开始面试时返回的编号", "answer": "你的回答" }
+//   { "action": "answer", "threadId": "开始面试时返回的编号", "answer": "你的回答", "round": 1 }
+//   { "action": "resume", "threadId": "存档编号" }
 
 import { NextResponse } from "next/server";
 import { Command } from "@langchain/langgraph";
@@ -17,7 +18,7 @@ import {
   getInterruptPayload,
   type InterruptPayload,
 } from "@/lib/runtime";
-import { memoryPreview } from "@/lib/memory";
+import { getHistorySession, memoryPreview } from "@/lib/memory";
 import { hasDatabase } from "@/lib/db";
 import { LOCAL_USER_ID, getRequestUser } from "@/lib/auth";
 import { registerInterviewThread, touchInterviewThread } from "@/lib/cleanup";
@@ -27,8 +28,16 @@ export const runtime = "nodejs";
 // 一场面试的一轮可能包含"评分 + 生成下一题/报告"两次模型调用，给足超时上限（秒）
 export const maxDuration = 60;
 
-type StartBody = { action: "start"; level?: string; jd?: string };
-type AnswerBody = { action: "answer"; threadId: string; answer: string };
+type StartBody = { action: "start"; retry?: { threadId?: string; historyId?: string; round: number }; level?: string; jd?: string; mode?: InterviewStateType["mode"] };
+
+function questionProgress(state: InterviewStateType) {
+  return state.mode === "comprehensive"
+    ? { topics: state.topics, index: state.topicIndex, followUp: state.followUp }
+    : null;
+}
+type AnswerBody = { action: "answer"; threadId: string; answer: string; round?: number };
+type ResumeBody = { action: "resume"; threadId: string };
+const running = new Set<string>();
 
 // 节点英文名 → 给人看的中文标签（执行轨迹面板显示用）
 const NODE_LABELS: Record<string, string> = {
@@ -85,7 +94,7 @@ function traceEvent(node: string, update: unknown): Record<string, unknown> {
       return { ...base, score: ev?.score, detail: ev ? "已给出亮点、薄弱点与追问建议" : "已完成评分" };
     }
     case "writeReport":
-      return { ...base, detail: "评估报告已生成" };
+      return { ...base, detail: u.reportSaved === false ? "报告已生成，历史保存失败" : "评估报告已生成" };
     default:
       return base;
   }
@@ -110,7 +119,7 @@ function sseResponse(run: (send: SendFn) => Promise<void>): Response {
         console.error("[/api/interview] 流式处理失败:", err);
         send({ type: "error", message: err instanceof Error ? err.message : "未知错误" });
       } finally {
-        controller.close();
+        try { controller.close(); } catch { /* 客户端已关闭连接 */ }
       }
     },
   });
@@ -164,9 +173,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let body: StartBody | AnswerBody;
+  let body: StartBody | AnswerBody | ResumeBody;
   try {
-    body = (await request.json()) as StartBody | AnswerBody;
+    body = (await request.json()) as StartBody | AnswerBody | ResumeBody;
   } catch {
     return NextResponse.json(
       { status: "error", message: "请求体不是合法的 JSON" },
@@ -185,14 +194,45 @@ export async function POST(request: Request) {
       userId = String(user.id);
     }
 
+    if (!body || typeof body !== "object" || (body.action === "start" &&
+      (body.jd !== undefined && typeof body.jd !== "string"))) {
+      return NextResponse.json({ status: "error", message: "请求格式错误" }, { status: 400 });
+    }
+
     // 取图单例（异步：首次调用要连 Postgres 并建表；本地模式直接返回 MemorySaver 图）
     const graph = await getInterviewGraph();
 
     // ---------- 开始一场面试 ----------
     if (body.action === "start") {
+      const mode = body.mode === undefined ? "practice" : body.mode;
+      if (mode !== "practice" && mode !== "comprehensive") {
+        return NextResponse.json({ status: "error", message: "未知面试模式" }, { status: 400 });
+      }
       const threadId = crypto.randomUUID(); // 生成一个唯一编号，当作这场面试的存档编号
-      const level = body.level === "校招" ? "校招" : "实习";
-      const jd = body.jd?.trim() ? body.jd.trim() : DEFAULT_JD;
+      let level = body.level === "校招" ? "校招" : "实习";
+      let jd = body.jd?.trim() || DEFAULT_JD;
+      let retry: InterviewStateType["retry"] = null;
+      if (body.retry !== undefined) {
+        const source = body.retry;
+        if (!source || mode !== "practice" || !Number.isInteger(source.round) || source.round < 1) {
+          return NextResponse.json({ status: "error", message: "重练参数错误" }, { status: 400 });
+        }
+        // 原题与分数从本人已结束的面试读取，客户端只传编号。
+        let record = null;
+        if (typeof source.historyId === "string" && /^\d+$/.test(source.historyId)) {
+          record = await getHistorySession(userId, source.historyId);
+        } else if (typeof source.threadId === "string" && source.threadId) {
+          const previous = (await graph.getState({ configurable: { thread_id: source.threadId } })).values as InterviewStateType;
+          if (previous?.userId === userId && previous.report) record = previous;
+        }
+        const item = record?.rounds?.find(r => r.round === source.round);
+        if (!record || !item?.question || !Number.isFinite(item.evaluation?.score)) {
+          return NextResponse.json({ status: "error", message: "未找到可重练的题目，请重新选择" }, { status: 404 });
+        }
+        level = record.level === "校招" ? "校招" : "实习";
+        jd = item.topic || record.focus || "专项训练";
+        retry = { question: item.question, previousScore: item.evaluation.score };
+      }
       const config = { configurable: { thread_id: threadId } };
 
       // 登记会话归属和创建时间（清理任务按此表判断哪些会话过期）
@@ -201,7 +241,7 @@ export async function POST(request: Request) {
       return sseResponse(async (send) => {
         const payload = await runGraphStream(
           graph,
-          { ...initialInterviewState, jd, level, userId },
+          { ...initialInterviewState, jd, level, mode, userId, retry, focus: retry ? jd : "" },
           config,
           send
         );
@@ -214,107 +254,82 @@ export async function POST(request: Request) {
             threadId,
             level,
             focus: state.focus,
+            mode,
             round: payload?.round ?? 0,
             question: payload?.question ?? "",
             evaluation: null,
+            progress: questionProgress(state),
             bankRefs: state.bankRefs,
           },
         });
       });
     }
 
-    // ---------- 回答一轮问题 ----------
-    if (body.action === "answer") {
-      const threadId = body.threadId?.trim();
-      const answer = body.answer?.trim();
-      if (!threadId || !answer) {
-        return NextResponse.json(
-          { status: "error", message: "缺少 threadId 或 answer" },
-          { status: 400 }
-        );
+    if (body.action === "answer" || body.action === "resume") {
+      const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
+      const answer = body.action === "answer" && typeof body.answer === "string" ? body.answer.trim() : "";
+      if (!threadId || (body.action === "answer" && !answer)) {
+        return NextResponse.json({ status: "error", message: "缺少面试编号或回答" }, { status: 400 });
       }
 
-      const config = { configurable: { thread_id: threadId } };
-
-      // 先查存档：没有这场面试（threadId 写错或服务重启过）就直接报错，不能凭空恢复
-      const snapshot = await graph.getState(config);
-      const saved = snapshot.values as Partial<InterviewStateType> | undefined;
-      if (!saved?.jd) {
-        return NextResponse.json(
-          {
-            status: "error",
-            message: "找不到这场面试，threadId 可能不对，或服务已重启（存档在内存里已清空）",
-          },
-          { status: 404 }
-        );
+      // 在读取检查点之前占用本进程中的会话，直到流式任务真正结束（包括浏览器断开后）。
+      if (running.has(threadId)) {
+        return NextResponse.json({ status: "error", message: "上次请求仍在处理，请稍后恢复进度" }, { status: 409 });
       }
-      if (saved.report) {
-        return NextResponse.json(
-          { status: "error", message: "这场面试已经结束，请重新开始一场" },
-          { status: 409 }
-        );
-      }
-
-      // 多用户隔离：只允许本人恢复自己的会话，不能凭猜到的 threadId 访问别人的面试
-      if (saved.userId && saved.userId !== userId) {
-        return NextResponse.json(
-          {
-            status: "error",
-            message: "找不到这场面试，threadId 可能不对，或服务已重启（存档在内存里已清空）",
-          },
-          { status: 404 }
-        );
-      }
-
-      // 更新会话的"最近活动时间"（清理任务据此判断是否过期）
-      await touchInterviewThread(threadId);
-
-      return sseResponse(async (send) => {
-        // 用 Command 把回答送回暂停处，同一个 thread_id 继续跑
-        const payload = await runGraphStream(
-          graph,
-          new Command({ resume: answer }),
-          config,
-          send
-        );
-        const state = (await graph.getState(config)).values as InterviewStateType;
-
-        if (payload) {
-          // 还没完：评分后又提出了下一轮问题并再次暂停
-          send({
-            type: "result",
-            data: {
-              status: "question",
-              threadId,
-              level: state.level,
-              focus: state.focus,
-              round: payload.round,
-              question: payload.question,
-              evaluation: state.evaluation,
-              bankRefs: state.bankRefs,
-            },
-          });
-        } else {
-          // 不再暂停：说明走到 writeReport 了，面试结束
-          send({
-            type: "result",
-            data: {
-              status: "report",
-              threadId,
-              level: state.level,
-              focus: state.focus,
-              round: state.round,
-              report: state.report,
-              history: state.history,
-              evaluation: state.evaluation,
-            },
-          });
+      running.add(threadId);
+      let streaming = false;
+      try {
+        const config = { configurable: { thread_id: threadId } };
+        const snapshot = await graph.getState(config);
+        const saved = snapshot.values as InterviewStateType;
+        if (!saved?.jd || saved.userId !== userId) {
+          return NextResponse.json({ status: "error", message: "存档不存在或已过期，请重新开始面试" }, { status: 404 });
         }
-      });
+        const waiting = snapshot.next.includes("humanAnswer");
+        if (body.action === "answer" && (!waiting || (body.round !== undefined && body.round !== saved.round))) {
+          return NextResponse.json({ status: "error", message: "面试进度已变化，请先恢复进度" }, { status: 409 });
+        }
+
+        await touchInterviewThread(threadId);
+        const response = sseResponse(async (send) => {
+          try {
+            let state = saved;
+            if (body.action === "answer" || (!waiting && snapshot.next.length > 0)) {
+              // null 只重跑未完成的节点，不会把旧回答发送给下一题。
+              const input = body.action === "answer" ? new Command({ resume: answer }) : null;
+              await runGraphStream(graph, input, config, send);
+              state = (await graph.getState(config)).values as InterviewStateType;
+            }
+            const common = {
+              threadId, level: state.level, mode: state.mode, focus: state.focus,
+              round: state.round, evaluation: state.evaluation,
+            };
+            if (state.report) {
+              send({ type: "result", data: {
+                ...common, status: "report", report: state.report, reportSaved: state.reportSaved, history: state.history, rounds: state.rounds,
+              } });
+            } else if (state.question) {
+              send({ type: "result", data: {
+                ...common, status: "question", question: state.question,
+                bankRefs: state.bankRefs, progress: questionProgress(state),
+                ...(body.action === "resume" ? { rounds: state.rounds } : {}),
+              } });
+            } else {
+              throw new Error("暂时无法恢复面试，请稍后重试");
+            }
+          } finally {
+            running.delete(threadId);
+          }
+        });
+        streaming = true;
+        return response;
+      } finally {
+        if (!streaming) running.delete(threadId);
+      }
     }
 
     return NextResponse.json(
-      { status: "error", message: "未知的 action，只支持 start / answer" },
+      { status: "error", message: "未知的 action，只支持 start / answer / resume" },
       { status: 400 }
     );
   } catch (err) {

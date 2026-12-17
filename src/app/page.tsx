@@ -7,10 +7,11 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import ReviewSummary from "@/components/ReviewSummary";
 import ReactMarkdown from "react-markdown"; // 把模型输出的 Markdown 渲染成标题/列表/表格
 import remarkGfm from "remark-gfm"; // 支持 GFM 扩展语法（表格、删除线等）
 import EvaluationCard from "@/components/EvaluationCard"; // 评分卡组件（聊天页与历史详情页共用）
-import type { BankRef, Evaluation } from "@/lib/state";
+import type { BankRef, Evaluation, InterviewMode, RoundRecord } from "@/lib/state";
 
 // ---------- 类型：和后端接口返回的事件 / JSON 对应 ----------
 type Phase = "setup" | "interview" | "report";
@@ -21,6 +22,9 @@ type ChatMessage =
   | { id: number; kind: "evaluation"; evaluation: Evaluation };
 
 interface QuestionData {
+  rounds?: RoundRecord[];
+  mode?: InterviewMode;
+  progress: { topics: string[]; index: number; followUp: boolean } | null;
   status: "question";
   threadId: string;
   level: string;
@@ -32,6 +36,9 @@ interface QuestionData {
 }
 
 interface ReportData {
+  reportSaved?: boolean;
+  mode?: InterviewMode;
+  rounds: RoundRecord[];
   status: "report";
   threadId: string;
   level: string;
@@ -76,6 +83,7 @@ async function streamInterview(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(75_000),
   });
 
   const contentType = res.headers.get("content-type") ?? "";
@@ -95,7 +103,7 @@ async function streamInterview(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = ""; // 没凑成完整一段的残留内容，留到下一次读再拼
-  let final: QuestionData | ReportData | null = null;
+
 
   while (true) {
     const { done, value } = await reader.read();
@@ -112,15 +120,15 @@ async function streamInterview(
       const event = JSON.parse(dataLine.slice(5).trim()) as StreamEvent;
       if (event.type === "error") throw new Error(event.message);
       if (event.type === "result") {
-        final = event.data;
+        void reader.cancel().catch(() => {});
+        return event.data;
       } else {
         onEvent(event); // 轨迹 / 评分事件：交给界面实时显示
       }
     }
   }
 
-  if (!final) throw new Error("连接中断，没有收到最终结果");
-  return final;
+  throw new Error("连接中断，没有收到最终结果");
 }
 
 // ---------- 执行轨迹面板：展示后端推来的节点事件 ----------
@@ -170,6 +178,23 @@ function TracePanel({ trace, busy }: { trace: TraceItem[]; busy: boolean }) {
   );
 }
 
+type Bookmark = { threadId: string; round: number; draft: string };
+
+function readBookmark(key: string): Bookmark | null {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (typeof data?.threadId === "string" && Number.isInteger(data.round) && typeof data.draft === "string") return data;
+  } catch { /* 浏览器禁用存储时仍可面试 */ }
+  return null;
+}
+
+function saveBookmark(key: string, data: Bookmark | null) {
+  try {
+    if (data) sessionStorage.setItem(key, JSON.stringify(data));
+    else sessionStorage.removeItem(key);
+  } catch { /* 存储不可用时保留页面内的回答 */ }
+}
+
 // ---------- 页面主组件 ----------
 export default function InterviewPage() {
   // 页面状态：用 useState 声明，值变了 React 会自动重新渲染页面
@@ -177,6 +202,8 @@ export default function InterviewPage() {
   const [level, setLevel] = useState<"实习" | "校招">("实习");
   const [jd, setJd] = useState("");
   const [threadId, setThreadId] = useState("");
+  const [mode, setMode] = useState<InterviewMode>("practice");
+  const [progress, setProgress] = useState<QuestionData["progress"]>(null);
   const [focus, setFocus] = useState("");
   const [round, setRound] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]); // 聊天记录（气泡 + 评分卡）
@@ -185,6 +212,8 @@ export default function InterviewPage() {
   const [busy, setBusy] = useState(false); // 是否正在等后端返回
   const [error, setError] = useState("");
   const [report, setReport] = useState("");
+  const [reportSaved, setReportSaved] = useState(true);
+  const [reportRounds, setReportRounds] = useState<RoundRecord[]>([]);
   const [history, setHistory] = useState("");
   // S7.2：历史面试记忆小结（开场表单显示）
   const [memory, setMemory] = useState<{ sessionCount: number; weaknesses: string[] } | null>(null);
@@ -199,6 +228,28 @@ export default function InterviewPage() {
   const [authPassword, setAuthPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
+
+  const bookmarkKey = auth && (!auth.authEnabled || auth.user)
+    ? `interview:v1:${auth.user?.id ?? "local"}` : "";
+  const [bookmark, setBookmark] = useState<Bookmark | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [needsSync, setNeedsSync] = useState(false);
+
+  useEffect(() => {
+    setBookmark(bookmarkKey ? readBookmark(bookmarkKey) : null);
+  }, [bookmarkKey]);
+
+  useEffect(() => {
+    if (bookmarkKey && phase === "interview" && threadId) {
+      saveBookmark(bookmarkKey, { threadId, round, draft: answer });
+    }
+  }, [bookmarkKey, phase, threadId, round, answer]);
+
+  function clearBookmark() {
+    if (bookmarkKey) saveBookmark(bookmarkKey, null);
+    setBookmark(null);
+    setNeedsSync(false);
+  }
 
   const idRef = useRef(1); // 给每条消息/轨迹生成唯一 key 的自增编号
   const bottomRef = useRef<HTMLDivElement | null>(null); // 聊天区底部占位，用来自动滚动
@@ -215,7 +266,7 @@ export default function InterviewPage() {
       .then((data: { authEnabled: boolean; user: { id: number; username: string } | null }) => {
         setAuth(data);
       })
-      .catch(() => setAuth({ authEnabled: false, user: null }))
+      .catch(() => setAuth(null))
       .finally(() => setAuthChecked(true));
   }, []);
 
@@ -251,14 +302,81 @@ export default function InterviewPage() {
     ]);
   }
 
+  async function restore(saved: Bookmark) {
+    if (busy) return;
+    setRestoring(true);
+    setBusy(true);
+    setError("");
+    setTrace([]);
+    try {
+      const data = await streamInterview({ action: "resume", threadId: saved.threadId }, event => {
+        if (event.type === "trace") handleTrace(event);
+      });
+      dismissSelection();
+      setThreadId(data.threadId);
+      setMode(data.mode ?? "practice");
+      setLevel(data.level === "校招" ? "校招" : "实习");
+      setFocus(data.focus);
+      setRound(data.round);
+      setNeedsSync(false);
+      if (data.status === "report") {
+        clearBookmark();
+        setReportSaved(data.reportSaved !== false);
+        setReport(data.report);
+        setReportRounds(data.rounds);
+        setHistory(data.history);
+        setPhase("report");
+        return;
+      }
+      const chat: ChatMessage[] = [];
+      for (const r of data.rounds ?? []) {
+        chat.push(
+          { id: idRef.current++, kind: "interviewer", text: r.question },
+          { id: idRef.current++, kind: "candidate", text: r.answer },
+          { id: idRef.current++, kind: "evaluation", evaluation: r.evaluation }
+        );
+      }
+      chat.push({ id: idRef.current++, kind: "interviewer", text: data.question, refs: data.bankRefs });
+      setMessages(chat);
+      setProgress(data.progress);
+      setAnswer(saved.round === data.round ? saved.draft : "");
+      setPhase("interview");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "恢复失败，请稍后重试");
+    } finally {
+      setRestoring(false);
+      setBusy(false);
+    }
+  }
+
+  // 历史详情链接只预选题号，由用户确认后开启新的专项训练。
+  const [selected, setSelected] = useState<{ historyId: string; round: number } | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const historyId = params.get("practice");
+    const round = Number(params.get("round"));
+    if (historyId && /^\d+$/.test(historyId) && Number.isInteger(round) && round > 0) {
+      setSelected({ historyId, round });
+    }
+  }, []);
+
+  function dismissSelection() {
+    if (selected) {
+      window.history.replaceState(null, "", "/");
+      setSelected(null);
+    }
+  }
+
   // 开始面试
-  async function handleStart() {
+  async function handleStart(retry?: { historyId?: string; threadId?: string; round: number }) {
+    if (busy) return;
     setError("");
     setTrace([]);
     setBusy(true);
     try {
       const data = await streamInterview(
-        { action: "start", level, jd: jd.trim() || undefined },
+        retry ? { action: "start", mode: "practice", retry }
+          : { action: "start", level, mode, jd: jd.trim() || undefined },
         (event) => {
           if (event.type === "trace") handleTrace(event);
         }
@@ -267,7 +385,11 @@ export default function InterviewPage() {
         setError("开始面试失败，请稍后重试");
         return;
       }
+      dismissSelection();
+      setMode(data.mode ?? mode);
       setThreadId(data.threadId);
+      setAnswer("");
+      setProgress(data.progress);
       setLevel(data.level === "校招" ? "校招" : "实习");
       setFocus(data.focus);
       setRound(data.round);
@@ -286,7 +408,7 @@ export default function InterviewPage() {
   async function handleAnswer(e: FormEvent) {
     e.preventDefault(); // 阻止表单默认刷新页面的行为
     const text = answer.trim();
-    if (!text || busy) return;
+    if (!text || busy || needsSync) return;
 
     setError("");
     setBusy(true);
@@ -306,7 +428,7 @@ export default function InterviewPage() {
     };
 
     try {
-      const data = await streamInterview({ action: "answer", threadId, answer: text }, onEvent);
+      const data = await streamInterview({ action: "answer", threadId, round, answer: text }, onEvent);
 
       // 如果评分卡已经提前显示过，这里只补"下一题"气泡；否则（没收到 evaluation 事件）按原逻辑补齐
       const newItems: ChatMessage[] = [];
@@ -329,14 +451,21 @@ export default function InterviewPage() {
 
       if (data.status === "question") {
         setRound(data.round);
+        setProgress(data.progress);
         setFocus(data.focus); // 考察方向一般不变，保险起见同步一次
       } else {
+        setReportSaved(data.reportSaved !== false);
         setReport(data.report);
+        setReportRounds(data.rounds);
         setHistory(data.history);
+        clearBookmark();
         setPhase("report");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "请求失败，请确认开发服务器还在运行（npm run dev）");
+      setNeedsSync(true);
+      setError(err instanceof TypeError || (err instanceof Error && err.name === "TimeoutError")
+        ? "连接中断或等待超时，暂时无法确认提交结果。"
+        : err instanceof Error ? err.message : "提交失败");
     } finally {
       setBusy(false);
     }
@@ -375,11 +504,19 @@ export default function InterviewPage() {
 
   // 退出登录
   async function handleLogout() {
+    if (busy) return;
+    setBusy(true);
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      const res = await fetch("/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(15000) });
+      if (!res.ok || (await res.json()).status !== "ok") throw new Error();
     } catch {
-      // 网络失败也先清本地状态
+      setError("无法确认是否已退出登录，请检查网络后重试。");
+      return;
+    } finally {
+      setBusy(false);
     }
+    dismissSelection();
+    setJd("");
     setAuth({ authEnabled: true, user: null });
     setMemory(null);
     setAuthMode("login");
@@ -389,14 +526,17 @@ export default function InterviewPage() {
 
   // 重置回开场表单（保留上次选的级别和 JD，方便再来一场）
   function reset() {
+    clearBookmark();
     setPhase("setup");
     setThreadId("");
+    setProgress(null);
     setFocus("");
     setRound(0);
     setMessages([]);
     setTrace([]);
     setAnswer("");
     setReport("");
+    setReportRounds([]);
     setHistory("");
     setError("");
   }
@@ -418,7 +558,7 @@ export default function InterviewPage() {
                 我的记录
               </Link>
               {auth.authEnabled && (
-                <button type="button" className="btn-ghost" onClick={handleLogout}>
+                <button type="button" className="btn-ghost" disabled={busy} onClick={handleLogout}>
                   退出登录
                 </button>
               )}
@@ -428,7 +568,7 @@ export default function InterviewPage() {
       </header>
 
       {/* 有错误就显示在顶部 */}
-      {error && (
+      {error && !needsSync && (
         <div className="error-box" role="alert">
           {error}
         </div>
@@ -438,7 +578,12 @@ export default function InterviewPage() {
       {phase === "setup" &&
         (!authChecked ? (
           <p className="loading-text">正在检查登录状态……</p>
-        ) : auth?.authEnabled && !auth.user ? (
+        ) : !auth ? (
+          <div className="error-box" role="alert">
+            无法确认登录状态，请检查网络后重试。
+            <button className="btn-ghost" type="button" onClick={() => window.location.reload()}>重新连接</button>
+          </div>
+        ) : auth.authEnabled && !auth.user ? (
           <section className="card setup-card auth-card">
             <h2>{authMode === "login" ? "登录" : "注册"}后开始模拟面试</h2>
             <p className="auth-tip">登录后你的面试记录与薄弱点只属于你自己，其他账号看不到。</p>
@@ -513,6 +658,27 @@ export default function InterviewPage() {
         ) : (
           <section className="card setup-card">
             <h2>开始一场模拟面试</h2>
+            {selected && (
+              <div className="memory-box">
+                <div className="memory-title">重练历史记录中的第 {selected.round} 题</div>
+                <p>沿用原题和面试级别，完成后对比两次得分。原记录会保留。</p>
+                <div className="answer-actions">
+                  <button className="btn" type="button" disabled={busy} onClick={() => handleStart(selected)}>开始重练</button>
+                  <button className="btn-ghost" type="button" disabled={busy} onClick={dismissSelection}>取消选择</button>
+                </div>
+              </div>
+            )}
+            {bookmark && (
+              <div className="memory-box">
+                <div className="memory-title">上次停在第 {bookmark.round} 题 · 开始新面试会替换此进度</div>
+                <div className="answer-actions">
+                  <button className="btn" type="button" disabled={busy} onClick={() => restore(bookmark)}>
+                    {restoring ? "正在恢复…" : "继续上次面试"}
+                  </button>
+                  <button className="btn-ghost" type="button" disabled={busy} onClick={clearBookmark}>忽略存档</button>
+                </div>
+              </div>
+            )}
 
           {/* S7.2：有历史记忆就显示，并列出本场要重点复测的薄弱点 */}
           {memory && memory.sessionCount > 0 && (
@@ -530,6 +696,27 @@ export default function InterviewPage() {
               )}
             </div>
           )}
+
+          <div className="field">
+            <label id="mode-label">面试模式</label>
+            <div className="seg" role="group" aria-labelledby="mode-label">
+              {([
+                { v: "practice", label: "专项训练" },
+                { v: "comprehensive", label: "综合面试" },
+              ] as const).map(({ v, label }) => (
+                <button key={v} type="button" aria-pressed={mode === v}
+                  className={mode === v ? "active" : ""}
+                  onClick={() => setMode(v)} disabled={busy}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mode-hint" aria-live="polite">
+              {mode === "practice"
+                ? "围绕一道题深入练习。达到 7 分即结束，最多 3 轮。"
+                : "根据岗位安排 3 个方向，共 3～6 题。每个方向低于 7 分追问一次，再进入下一方向。"}
+            </p>
+          </div>
 
           <div className="field">
             <label>面试级别</label>
@@ -560,8 +747,8 @@ export default function InterviewPage() {
             />
           </div>
 
-          <button className="btn" type="button" onClick={handleStart} disabled={busy}>
-            {busy ? "正在分析岗位、准备第一题……" : "开始面试"}
+          <button className="btn" type="button" onClick={() => handleStart()} disabled={busy}>
+            {busy && !restoring ? "正在分析岗位、准备第一题……" : "开始面试"}
           </button>
           </section>
         ))}
@@ -573,7 +760,11 @@ export default function InterviewPage() {
             <div className="status-bar">
               <span className="chip">{level}</span>
               <span className="chip">第 {round} 题</span>
-              <span className="focus">考察方向：{focus}</span>
+              <span className="focus" aria-live="polite">
+                {progress
+                  ? `方向 ${progress.index + 1}/${progress.topics.length} · ${progress.topics[progress.index]}${progress.followUp ? " · 追问" : ""}`
+                  : `考察方向：${focus}`}
+              </span>
               <button type="button" className="btn-ghost" onClick={reset} disabled={busy}>
                 重新开始
               </button>
@@ -613,7 +804,7 @@ export default function InterviewPage() {
                 return <EvaluationCard key={m.id} evaluation={m.evaluation} />;
               })}
 
-              {busy && (
+              {busy && !needsSync && (
                 <div className="thinking">
                   {trace.length > 0 && trace[trace.length - 1].node === "scoreAnswer"
                     ? "评分卡已生成，面试官正在准备下一题……"
@@ -623,17 +814,38 @@ export default function InterviewPage() {
               <div ref={bottomRef} />
             </div>
 
+            {needsSync && (
+              <div className="error-box" role="alert">
+                {error || "正在核对面试进度…"}
+                <p>恢复时会先核对服务器进度。若回答尚未送达，草稿会保留，请核对后再提交。</p>
+                <button type="button" className="btn" disabled={busy}
+                  onClick={() => restore({ threadId, round, draft: answer })}>
+                  {busy ? "正在恢复…" : "恢复进度并重试未完成步骤"}
+                </button>
+              </div>
+            )}
             <form className="answer-bar card" onSubmit={handleAnswer}>
-              <input
+              <textarea
+                rows={3}
                 value={answer}
                 onChange={(e) => setAnswer(e.target.value)}
-                placeholder={busy ? "等待中……" : "输入你的回答，按回车提交"}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  if (!e.repeat) e.currentTarget.form?.requestSubmit();
+                }}
+                placeholder={busy ? "等待中……" : "输入回答，可以分点说明或粘贴代码"}
                 disabled={busy}
+                readOnly={needsSync}
+                aria-describedby="answer-hint"
                 aria-label="你的回答"
               />
-              <button className="btn" type="submit" disabled={busy || !answer.trim()}>
-                提交回答
-              </button>
+              <div className="answer-actions">
+                <span id="answer-hint">回车换行 · Ctrl / ⌘ + 回车提交</span>
+                <button className="btn" type="submit" disabled={busy || needsSync || !answer.trim()}>
+                  {busy ? "处理中…" : "提交回答"}
+                </button>
+              </div>
             </form>
           </section>
 
@@ -649,13 +861,26 @@ export default function InterviewPage() {
               <span className="chip">{level}</span>
               <span className="chip">共 {round} 轮</span>
               <span className="focus">考察方向：{focus}</span>
-              <button type="button" className="btn-ghost" onClick={reset}>
+              <button type="button" className="btn-ghost" disabled={busy} onClick={reset}>
                 再面一次
               </button>
             </div>
 
             <article className="card report-card">
-              <h2>评估报告</h2>
+              <h2>{mode === "comprehensive" ? "综合面试报告" : "专项训练报告"}</h2>
+              {!reportSaved && (
+                <p className="error-box" role="alert">报告未存入历史记录。离开此页前，请先下载副本。</p>
+              )}
+              <button type="button" className="btn-ghost" onClick={() => {
+                const content = report + "\n\n## 完整问答\n\n" + history;
+                const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "面试报告-" + threadId.slice(0, 8) + ".md";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}>下载报告与问答 (.md)</button>
+              <ReviewSummary rounds={reportRounds} />
               {/* 模型有时会在报告开头自带一个 "# xxx" 标题，这里去掉它，避免和上面的 h2 重复 */}
               <div className="report-text">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -666,6 +891,18 @@ export default function InterviewPage() {
                 <summary>查看完整问答记录</summary>
                 <pre>{history}</pre>
               </details>
+              {reportRounds.map(r => (
+                <details key={r.round} className="history" id={`review-${r.round}`} tabIndex={-1}>
+                  <summary>第 {r.round} 题{r.topic && ` · ${r.topic}`}{r.followUp && " · 追问"} · {r.evaluation.score} 分 · 评分与复盘</summary>
+                  <p className="review-content">{r.question}</p>
+                  <p className="review-content">我的回答：{r.answer}</p>
+                  <EvaluationCard evaluation={r.evaluation} />
+                  <button className="btn-ghost" type="button" disabled={busy}
+                    onClick={() => handleStart({ threadId, round: r.round })}>
+                    {busy ? "正在准备…" : "重练这道题"}
+                  </button>
+                </details>
+              ))}
             </article>
           </section>
 

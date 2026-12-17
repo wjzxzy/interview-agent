@@ -3,8 +3,9 @@
 
 import { Annotation } from "@langchain/langgraph";
 import { z } from "zod";
+import { weightedScore } from "./rubric.ts";
 
-// ---------- 评分结果的 Zod schema ----------
+// 兼容历史记录中的单项整数评分。新评分使用 RawScoreSchema 和 finalizeScore。
 export const ScoreSchema = z.object({
   score: z.number().int().min(0).max(10).describe("0-10 的整数得分，7 分及格"),
   strengths: z.array(z.string()).describe("回答中做得好的 1-2 个点"),
@@ -12,8 +13,35 @@ export const ScoreSchema = z.object({
   followUpHint: z.string().describe("建议面试官下一轮追问的一个具体方向或问题"),
 });
 
-// 从 schema 推导出的 TS 类型（只维护 schema 这一份定义）
-export type Evaluation = z.infer<typeof ScoreSchema>;
+const DimensionSchema = z.object({
+  score: z.number().int().min(0).max(10),
+  reason: z.string().trim().min(1),
+});
+
+export const RawScoreSchema = z.object({
+  dimensions: z.object({
+    accuracy: DimensionSchema,
+    coverage: DimensionSchema,
+    depth: DimensionSchema,
+    practice: DimensionSchema,
+    clarity: DimensionSchema,
+  }),
+  referenceAnswer: z.string().trim().min(1),
+  strengths: z.array(z.string()),
+  weaknesses: z.array(z.string()),
+  followUpHint: z.string(),
+});
+
+export type RawScore = z.infer<typeof RawScoreSchema>;
+
+export type Evaluation = z.infer<typeof ScoreSchema> & Partial<Pick<RawScore, "dimensions" | "referenceAnswer">>;
+
+export function finalizeScore(raw: RawScore) {
+  return {
+    ...raw,
+    score: weightedScore(raw.dimensions),
+  };
+}
 
 // 题库题目引用（由检索节点写入 state，前端和提示词都用它）
 export interface BankRef {
@@ -32,8 +60,18 @@ export const JdAnalysisSchema = z.object({
 });
 export type JdAnalysis = z.infer<typeof JdAnalysisSchema>;
 
+export type InterviewMode = "practice" | "comprehensive";
+export const ComprehensiveJdSchema = z.object({
+  topics: z.array(z.string().trim().min(1)).length(3)
+    .refine((topics) => new Set(topics.map(t => t.toLowerCase())).size === 3,
+      "请生成三个不同的考察方向"),
+});
+
 // 单轮问答记录（结构化保存，用于复盘页展示和历史报告持久化）
 export interface RoundRecord {
+  previousScore?: number;
+  topic?: string;
+  followUp?: boolean;
   round: number;
   question: string;
   answer: string;
@@ -42,6 +80,11 @@ export interface RoundRecord {
 
 // ---------- 面试状态（state） ----------
 export const InterviewState = Annotation.Root({
+  retry: Annotation<{ question: string; previousScore: number } | null>(),
+  mode: Annotation<InterviewMode>(),
+  topics: Annotation<string[]>(),
+  topicIndex: Annotation<number>(),
+  followUp: Annotation<boolean>(),
   jd: Annotation<string>(),
   level: Annotation<string>(),
   focus: Annotation<string>(),
@@ -51,6 +94,7 @@ export const InterviewState = Annotation.Root({
   evaluation: Annotation<Evaluation | null>(),
   history: Annotation<string>(),
   report: Annotation<string>(),
+  reportSaved: Annotation<boolean>(),
   // S7.1：RAG 检索出的题库参考题
   bankRefs: Annotation<BankRef[]>(),
   // S7.2：从历史面试记忆里读出的薄弱点（本场要重点复测的）
@@ -70,6 +114,11 @@ export type InterviewStateType = typeof InterviewState.State;
 
 // 初始 state 的默认值：每个入口（命令行 / 网页）都用它来组装初始值，避免漏字段
 export const initialInterviewState: InterviewStateType = {
+  retry: null,
+  mode: "practice",
+  topics: [],
+  topicIndex: 0,
+  followUp: false,
   jd: "",
   level: "实习",
   focus: "",
@@ -79,6 +128,7 @@ export const initialInterviewState: InterviewStateType = {
   evaluation: null,
   history: "",
   report: "",
+  reportSaved: false,
   bankRefs: [],
   pastWeaknesses: [],
   scores: [],

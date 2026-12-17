@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expandQueryTokens, retrieveQuestions, tokenize } from "../src/lib/rag.ts";
+import { questionBank, expandQueryTokens, retrieveQuestions, tokenize } from "../src/lib/rag.ts";
 import evalCases from "../data/eval-cases.json" with { type: "json" };
 
 describe("tokenize", () => {
@@ -55,4 +55,24 @@ describe("retrieveQuestions", () => {
       expect(hit, `查询「${c.query}」→ [${ids.join(", ")}] 应包含 ${c.expectIds.join("/")}`).toBe(true);
     }
   });
+});
+
+describe("检索质量", () => {
+  it("题号唯一、考点完整，评测标签指向现有题目", () => {
+    const ids = new Set(questionBank.map(q => q.id));
+    expect(ids.size).toBe(questionBank.length);
+    for (const q of questionBank) expect(q.keyPoints.length).toBeGreaterThan(0);
+    for (const c of evalCases.retrieval) for (const id of c.expectIds) expect(ids.has(id)).toBe(true);
+  });
+  it("保留技术标识符，中文不跨标点组合，避免局部触发同义词", () => {
+    expect(tokenize("知识，检索 thread_id Next.js.")).toEqual(["知识", "检索", "thread_id", "next.js", "next"]);
+    expect(expandQueryTokens("调用模型").has("tool")).toBe(false);
+    expect(expandQueryTokens("events").has("typescript")).toBe(false);
+    expect(retrieveQuestions("是什么")).toEqual([]);
+    expect(retrieveQuestions("Agent", -1)).toEqual([]);
+  });
+  it.each([["TS", "TypeScript"], ["pg", "PostgreSQL"], ["React", "React"], ["ReAct", "Agent"]])(
+    "%s 命中正确主题", (query, topic) => {
+      expect(retrieveQuestions(query)[0]?.topic).toBe(topic);
+    });
 });

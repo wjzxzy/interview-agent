@@ -5,3 +5,4 @@ dist/
 *.log
 *.tsbuildinfo
 data/memory.json
+data/memory.json.*.tmp

@@ -1,0 +1,14 @@
+[
+  {"query":"多个角色之间怎么分配任务","expectIds":["agent-03"]},
+  {"query":"如何处理重复执行造成的副作用","expectIds":["agent-04"]},
+  {"query":"提示词怎么套模板","expectIds":["lc-02"]},
+  {"query":"如何同时搜索关键词与语义向量","expectIds":["rag-04"]},
+  {"query":"服务请求排队太久怎么办","expectIds":["eng-06"]},
+  {"query":"用什么看首字时间的分位数","expectIds":["eng-05"]},
+  {"query":"多个 promise 中一个失败怎么办","expectIds":["ts-05"]},
+  {"query":"怎么判断模型的回答有证据支持","expectIds":["rag-07"]},
+  {"query":"图执行中止后从暂停位置继续","expectIds":["lg-03"]},
+  {"query":"Python 读取文件怎么省内存","expectIds":["py-02"]},
+  {"query":"查用户最新的几条数据要建什么索引","expectIds":["db-01"]},
+  {"query":"并行节点的结果怎么合并","expectIds":["lg-05"]}
+]

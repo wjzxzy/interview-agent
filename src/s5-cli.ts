@@ -9,6 +9,7 @@ import { initialInterviewState, type InterviewStateType } from "./lib/state.ts";
 // 默认岗位描述、图单例、"从暂停结果取问题"的辅助函数都在 lib/runtime.ts，和网页后端共用
 import { DEFAULT_JD, getInterviewGraph, getInterruptPayload } from "./lib/runtime.ts";
 import { hasDatabase } from "./lib/db.ts";
+import { rubric } from "./lib/rubric.ts";
 
 // 配了 DATABASE_URL 会连 Postgres 存档，否则内存存档
 console.log(`存储模式：${hasDatabase ? "Postgres（DATABASE_URL）" : "本地内存 + data/memory.json"}`);
@@ -87,6 +88,13 @@ while (true) {
   const ev = (result as InterviewStateType).evaluation;
   if (ev) {
     console.log(`\n评分官：${ev.score} 分`);
+    if (ev.dimensions) {
+      for (const { key, label, weight } of rubric) {
+        const dim = ev.dimensions[key];
+        console.log(`  ${label}（${weight}%）：${dim.score}/10 · ${dim.reason}`);
+      }
+    }
+    if (ev.referenceAnswer) console.log("  参考答案（AI 生成）：", ev.referenceAnswer);
     console.log("  亮点：", ev.strengths.join("；"));
     console.log("  薄弱点：", ev.weaknesses.join("；"));
     console.log("  建议追问：", ev.followUpHint);

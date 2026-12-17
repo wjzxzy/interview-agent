@@ -11,6 +11,7 @@
     "s4": "node --import tsx src/s4-scorer.ts",
     "s5": "node --import tsx src/s5-cli.ts",
     "test": "vitest run",
+    "eval:retrieval": "node --import tsx src/eval-retrieval.ts",
     "eval": "node --import tsx src/eval-scorer.ts",
     "cleanup": "node --import tsx src/cleanup.ts",
     "dev": "next dev",

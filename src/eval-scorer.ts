@@ -8,8 +8,7 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import evalCases from "../data/eval-cases.json";
-import { scoringModel, buildScorePrompt } from "./lib/model.ts";
-import { ScoreSchema } from "./lib/state.ts";
+import { evaluateAnswer } from "./lib/scoring.ts";
 import { retrieveQuestions } from "./lib/rag.ts";
 
 interface ScoringCase {
@@ -27,7 +26,6 @@ interface RetrievalCase {
 }
 
 const data = evalCases as { scoring: ScoringCase[]; retrieval: RetrievalCase[] };
-const scorer = scoringModel.withStructuredOutput(ScoreSchema, { name: "score_answer" });
 
 const lines: string[] = [];
 function log(text: string) {
@@ -42,7 +40,7 @@ const scoringRows: { id: string; ok: boolean; range: string; score: number; keyw
 
 for (const c of data.scoring) {
   try {
-    const evaluation = await scorer.invoke(buildScorePrompt(c.question, c.answer));
+    const evaluation = await evaluateAnswer(c.question, c.answer);
     const score = evaluation.score;
     const inRange = score >= c.min && score <= c.max;
 

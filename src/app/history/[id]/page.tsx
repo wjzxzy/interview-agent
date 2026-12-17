@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import ReviewSummary from "@/components/ReviewSummary";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -90,12 +91,13 @@ export default function HistoryDetailPage() {
           <div className="status-bar">
             <span className="chip">{session.level}</span>
             <span className="chip">{new Date(session.date).toLocaleString("zh-CN")}</span>
-            <span className="chip">平均 {avg} 分</span>
+            {session.rounds.length === 0 && <span className="chip">平均 {avg} 分</span>}
             <span className="focus">考察方向：{session.focus}</span>
           </div>
 
           <article className="card report-card">
             <h2>评估报告</h2>
+            <ReviewSummary rounds={session.rounds} />
             {session.report ? (
               <div className="report-text">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -115,8 +117,10 @@ export default function HistoryDetailPage() {
               <p className="trace-empty">这条记录生成较早，没有保存逐轮明细。</p>
             )}
             {session.rounds.map((r) => (
-              <div key={r.round} className="card history-round">
-                <div className="history-round-head">第 {r.round} 轮</div>
+              <div key={r.round} className="card history-round" id={`review-${r.round}`} tabIndex={-1}>
+                <div className="history-round-head">
+                  第 {r.round} 轮{r.topic && ` · ${r.topic}${r.followUp ? " · 追问" : ""}`}
+                </div>
                 <div className="chat history-chat">
                   <div className="row row-interviewer">
                     <span className="avatar avatar-interviewer">面</span>
@@ -129,6 +133,9 @@ export default function HistoryDetailPage() {
                     <span className="avatar avatar-candidate">我</span>
                   </div>
                   <EvaluationCard evaluation={r.evaluation} />
+                  <a className="btn-ghost nav-link" href={`/?practice=${encodeURIComponent(id)}&round=${r.round}`}>
+                    重练这道题
+                  </a>
                 </div>
               </div>
             ))}
